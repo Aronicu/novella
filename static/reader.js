@@ -1,4 +1,35 @@
 (function () {
+	const tocBox = document.getElementById('reader-toc');
+	const tocDetails = tocBox ? tocBox.querySelector('details') : null;
+	const tocNav = tocBox ? tocBox.querySelector('.reader-toc-nav') : null;
+	const tocCurrent = tocNav ? tocNav.querySelector('.reader-toc-link.current') : null;
+
+	function scrollCurrentTocIntoView() {
+		if (!tocDetails || !tocDetails.open || !tocNav || !tocCurrent) {
+			return;
+		}
+		const navRect = tocNav.getBoundingClientRect();
+		const itemRect = tocCurrent.getBoundingClientRect();
+		if (itemRect.top < navRect.top + 8 || itemRect.bottom > navRect.bottom - 8) {
+			tocNav.scrollTop += (itemRect.top - navRect.top) - (tocNav.clientHeight - itemRect.height) / 2;
+		}
+	}
+
+	if (tocDetails) {
+		try {
+			if (localStorage.getItem('novella-reader-toc-open') === '0') {
+				tocDetails.open = false;
+			}
+		} catch (e) {}
+		tocDetails.addEventListener('toggle', function () {
+			try {
+				localStorage.setItem('novella-reader-toc-open', tocDetails.open ? '1' : '0');
+			} catch (e) {}
+			scrollCurrentTocIntoView();
+		});
+	}
+	scrollCurrentTocIntoView();
+
 	const main = document.getElementById('reader-page');
 	if (!main || main.dataset.loggedIn !== 'true') {
 		return;
@@ -42,19 +73,22 @@
 
 	function syncReaderCompleteUi(completed) {
 		const btn = document.querySelector('#reader-complete-control button');
-		if (!btn) {
-			return;
+		if (btn) {
+			if (completed) {
+				btn.classList.add('completed');
+				btn.setAttribute('aria-pressed', 'true');
+			} else {
+				btn.classList.remove('completed');
+				btn.setAttribute('aria-pressed', 'false');
+			}
+			const spans = btn.querySelectorAll('span');
+			if (spans.length > 1) {
+				spans[1].textContent = completed ? 'Completed' : 'Mark Chapter Completed';
+			}
 		}
-		if (completed) {
-			btn.classList.add('completed');
-			btn.setAttribute('aria-pressed', 'true');
-		} else {
-			btn.classList.remove('completed');
-			btn.setAttribute('aria-pressed', 'false');
-		}
-		const spans = btn.querySelectorAll('span');
-		if (spans.length > 1) {
-			spans[1].textContent = completed ? 'Completed' : 'Mark Chapter Completed';
+		const currentTocLink = document.getElementById('reader-toc-link-' + chapter);
+		if (currentTocLink) {
+			currentTocLink.classList.toggle('completed', completed);
 		}
 	}
 
@@ -95,6 +129,10 @@
 				manualUnchecked = false;
 				isCompleted = true;
 				lastSentCompleted = true;
+			}
+			const currentTocLink = document.getElementById('reader-toc-link-' + chapter);
+			if (currentTocLink) {
+				currentTocLink.classList.toggle('completed', isCompleted);
 			}
 			return;
 		}

@@ -701,17 +701,24 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	completed := false
+	progress_items: []Chapter_Progress = nil
 	if has_user {
 		sync.mutex_lock(&app.mutex)
 		if touch_err := touch_chapter_progress(app.db, user.id, vol.id, i64(chapter), chapters[chapter - 1].label); touch_err != nil {
 			log.errorf("failed to touch progress: %v", touch_err)
 		}
 		prog, has_prog, prog_err := get_chapter_progress(app.db, user.id, vol.id, i64(chapter), context.temp_allocator)
+		list_items, list_err := list_series_progress(app.db, user.id, vol.series_id, context.temp_allocator)
 		sync.mutex_unlock(&app.mutex)
 		if prog_err != nil {
 			log.errorf("failed to load chapter progress: %v", prog_err)
 		} else if has_prog {
 			completed = prog.completed
+		}
+		if list_err != nil {
+			log.errorf("failed to load series progress: %v", list_err)
+		} else {
+			progress_items = list_items
 		}
 	}
 
@@ -725,7 +732,7 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	user_ptr := &user if has_user else nil
-	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr, chapter, completed)
+	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr, chapter, completed, book.toc, chapters, progress_items)
 	http.respond_html(ctx, page_html)
 }
 

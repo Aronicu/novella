@@ -598,7 +598,128 @@ render_reader_complete_control :: proc(volume_id: i64, chapter_num: int, complet
 	)
 }
 
-render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: string, prev_href: string, next_href: string, user: ^User = nil, chapter_num: int = 0, completed: bool = false) -> string {
+write_reader_toc_link :: proc(
+	sb: ^strings.Builder,
+	volume_id: i64,
+	ch_num: int,
+	current_chapter: int,
+	label: string,
+	fragment: string,
+	progress_map: ^map[Chapter_Key]Chapter_Progress,
+	logged_in: bool,
+) {
+	is_current := ch_num == current_chapter
+	prog := Chapter_Progress{}
+	has_prog := false
+	if progress_map != nil {
+		prog, has_prog = progress_map[Chapter_Key{volume_id = volume_id, chapter = i64(ch_num)}]
+	}
+	is_completed := logged_in && has_prog && prog.completed
+	is_in_progress := logged_in && has_prog && !prog.completed && len(prog.paragraph_id) > 0
+	href := format_chapter_href(volume_id, ch_num, fragment, context.temp_allocator)
+	if logged_in && !is_current {
+		para_id := prog.paragraph_id if has_prog else ""
+		href = format_progress_href(volume_id, ch_num, fragment, para_id, is_completed, context.temp_allocator)
+	}
+	cls := strings.builder_make(context.temp_allocator)
+	strings.write_string(&cls, "reader-toc-link")
+	if is_current {
+		strings.write_string(&cls, " current")
+	}
+	if is_completed {
+		strings.write_string(&cls, " completed")
+	} else if is_in_progress {
+		strings.write_string(&cls, " in-progress")
+	}
+	aria_attr := ` aria-current="page"` if is_current else ""
+	fmt.sbprintf(
+		sb,
+		`<a id="reader-toc-link-%d" class="%s" href="%s"%s><span class="reader-toc-label">%s</span></a>`,
+		ch_num,
+		strings.to_string(cls),
+		escape_html(href),
+		aria_attr,
+		escape_html(label),
+	)
+}
+
+write_reader_toc_list :: proc(
+	sb: ^strings.Builder,
+	volume_id: i64,
+	entries: []epub.Toc_Entry,
+	chapter_counter: ^int,
+	current_chapter: int,
+	progress_map: ^map[Chapter_Key]Chapter_Progress,
+	logged_in: bool,
+) {
+	if len(entries) == 0 {
+		return
+	}
+	strings.write_string(sb, `<ul class="reader-toc-list">`)
+	for entry in entries {
+		strings.write_string(sb, "<li>")
+		if len(entry.path) > 0 && !is_external_uri(entry.path) {
+			chapter_counter^ += 1
+			write_reader_toc_link(sb, volume_id, chapter_counter^, current_chapter, entry.label, entry.fragment, progress_map, logged_in)
+		} else {
+			fmt.sbprintf(sb, `<span class="reader-toc-group">%s</span>`, escape_html(entry.label))
+		}
+		if len(entry.children) > 0 {
+			write_reader_toc_list(sb, volume_id, entry.children, chapter_counter, current_chapter, progress_map, logged_in)
+		}
+		strings.write_string(sb, "</li>")
+	}
+	strings.write_string(sb, "</ul>")
+}
+
+render_reader_toc :: proc(
+	volume_id: i64,
+	current_chapter: int,
+	toc: []epub.Toc_Entry,
+	chapters: []Chapter_Entry,
+	progress_items: []Chapter_Progress,
+	logged_in: bool,
+) -> string {
+	if len(toc) == 0 && len(chapters) == 0 {
+		return ""
+	}
+	progress_map := make(map[Chapter_Key]Chapter_Progress, context.temp_allocator)
+	if logged_in {
+		for item in progress_items {
+			progress_map[Chapter_Key{volume_id = item.volume_id, chapter = item.chapter}] = item
+		}
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `<aside id="reader-toc" aria-label="Table of Contents"><details open><summary class="reader-toc-summary"><h2 class="reader-toc-title">Table of Contents</h2></summary><nav class="reader-toc-nav">`)
+	if len(toc) > 0 {
+		chapter_counter := 0
+		write_reader_toc_list(&sb, volume_id, toc, &chapter_counter, current_chapter, &progress_map, logged_in)
+	} else {
+		strings.write_string(&sb, `<ul class="reader-toc-list">`)
+		for ch, idx in chapters {
+			strings.write_string(&sb, "<li>")
+			write_reader_toc_link(&sb, volume_id, idx + 1, current_chapter, ch.label, ch.fragment, &progress_map, logged_in)
+			strings.write_string(&sb, "</li>")
+		}
+		strings.write_string(&sb, "</ul>")
+	}
+	strings.write_string(&sb, `</nav></details></aside>`)
+	return strings.to_string(sb)
+}
+
+render_read :: proc(
+	vol: Volume_Detail,
+	chapter_label: string,
+	content_html: string,
+	prev_href: string,
+	next_href: string,
+	user: ^User = nil,
+	chapter_num: int = 0,
+	completed: bool = false,
+	toc: []epub.Toc_Entry = nil,
+	chapters: []Chapter_Entry = nil,
+	progress_items: []Chapter_Progress = nil,
+) -> string {
 	prev_html := `<span class="reader-prev"></span>`
 	if len(prev_href) > 0 {
 		prev_html = fmt.tprintf(`<a class="reader-prev" href="%s">&lt;Prev</a>`, escape_html(prev_href))
@@ -614,6 +735,7 @@ render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: str
 	logged_in_str := "true" if logged_in else "false"
 	completed_str := "true" if completed else "false"
 	complete_html := render_reader_complete_control(vol.id, chapter_num, completed, logged_in)
+	toc_html := render_reader_toc(vol.id, chapter_num, toc, chapters, progress_items, logged_in)
 	return fmt.tprintf(
 		READ_PAGE_TEMPLATE,
 		escaped_chapter,
@@ -623,6 +745,7 @@ render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: str
 		logged_in_str,
 		completed_str,
 		render_site_header(user),
+		toc_html,
 		vol.series_id,
 		escaped_series,
 		escaped_volume,

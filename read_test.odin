@@ -175,3 +175,38 @@ test_rewrite_chapter_html_para_counter_continuity :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(part1, `<p id="para-2">B</p>`))
 	testing.expect(t, strings.contains(part2, `<p id="para-3">C</p>`))
 }
+
+@(test)
+test_render_read_with_toc :: proc(t: ^testing.T) {
+	vol := Volume_Detail{
+		id          = 5,
+		series_id   = 2,
+		series_name = "Test Series",
+		name        = "Volume 1",
+	}
+	nested := [1]epub.Toc_Entry{
+		{label = "Part 1.1", path = "OEBPS/ch1.xhtml", fragment = "s1"},
+	}
+	toc := [3]epub.Toc_Entry{
+		{label = "Part I"},
+		{label = "Prologue", path = "OEBPS/prologue.xhtml"},
+		{label = "Chapter 1", path = "OEBPS/ch1.xhtml", children = nested[:]},
+	}
+	chapters := [3]Chapter_Entry{
+		{label = "Prologue", path = "OEBPS/prologue.xhtml"},
+		{label = "Chapter 1", path = "OEBPS/ch1.xhtml"},
+		{label = "Part 1.1", path = "OEBPS/ch1.xhtml", fragment = "s1"},
+	}
+	u := User{id = 1, username = "alice"}
+	progress := [2]Chapter_Progress{
+		{volume_id = 5, chapter = 1, completed = true},
+		{volume_id = 5, chapter = 3, paragraph_id = "para-7", completed = false},
+	}
+
+	html := render_read(vol, "Chapter 1", "<p>Text</p>", "/read/5/1", "/read/5/3#s1", &u, 2, false, toc[:], chapters[:], progress[:])
+	testing.expect(t, strings.contains(html, `<aside id="reader-toc" aria-label="Table of Contents"><details open><summary class="reader-toc-summary">`))
+	testing.expect(t, strings.contains(html, `<span class="reader-toc-group">Part I</span>`))
+	testing.expect(t, strings.contains(html, `id="reader-toc-link-1" class="reader-toc-link completed" href="/read/5/1"`))
+	testing.expect(t, strings.contains(html, `id="reader-toc-link-2" class="reader-toc-link current" href="/read/5/2" aria-current="page"`))
+	testing.expect(t, strings.contains(html, `id="reader-toc-link-3" class="reader-toc-link in-progress" href="/read/5/3#para-7"`))
+}
