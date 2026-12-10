@@ -319,12 +319,20 @@ test_admin_stats_and_views_rendering :: proc(t: ^testing.T) {
 		},
 	}
 
+	empty_profile_html := render_profile(admin_user, hearted_items[:], "", false, "", false)
+	testing.expect(t, !strings.contains(empty_profile_html, `<details open>`))
+
 	profile_html := render_profile(admin_user, hearted_items[:], "Profile updated.", false, "", false)
+	testing.expect(t, strings.contains(profile_html, `<details open>`))
 	testing.expect(t, strings.contains(profile_html, `@admin`))
 	testing.expect(t, strings.contains(profile_html, `Admin`))
 	testing.expect(t, strings.contains(profile_html, `Profile updated.`))
 	testing.expect(t, strings.contains(profile_html, `Hearted Series`))
 	testing.expect(t, strings.contains(profile_html, `series-heart-badge hearted`))
+
+	pw_profile_html := render_profile(admin_user, hearted_items[:], "", false, "Password updated.", false)
+	testing.expect(t, strings.contains(pw_profile_html, `<details open>`))
+	testing.expect(t, strings.contains(pw_profile_html, `Password updated.`))
 
 	admin_html := render_admin(&admin_user, stats, "Library scan complete: 0 volume(s) added.", false)
 	testing.expect(t, strings.contains(admin_html, `id="admin-scan-panel"`))

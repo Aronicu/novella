@@ -218,6 +218,8 @@ render_profile :: proc(
 
 	profile_kind := "error" if profile_is_err else "success"
 	pw_kind := "error" if pw_is_err else "success"
+	profile_open := " open" if len(profile_msg) > 0 else ""
+	pw_open := " open" if len(pw_msg) > 0 else ""
 
 	form_username := edit_username if len(edit_username) > 0 else user.username
 	form_email := edit_email if len(edit_email) > 0 else user.email
@@ -233,9 +235,11 @@ render_profile :: proc(
 		escape_html(user.username),
 		role_badge,
 		escape_html(user.email),
+		profile_open,
 		render_alert(profile_kind, profile_msg),
 		escape_html(form_username),
 		escape_html(form_email),
+		pw_open,
 		render_alert(pw_kind, pw_msg),
 		hearts_html,
 	)

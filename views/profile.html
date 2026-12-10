@@ -22,40 +22,48 @@
 			<p class="profile-email">%s</p>
 		</section>
 
-		<section class="panel-card">
-			<h2>Edit Profile</h2>
-			%s
-			<form method="post" action="/profile">
-				<div class="form-group">
-					<label for="username">Username</label>
-					<input id="username" name="username" type="text" value="%s" required>
+		<section class="panel-card panel-collapsible">
+			<details%s>
+				<summary><h2>Edit Profile</h2></summary>
+				<div class="panel-collapsible-body">
+					%s
+					<form method="post" action="/profile">
+						<div class="form-group">
+							<label for="username">Username</label>
+							<input id="username" name="username" type="text" value="%s" required>
+						</div>
+						<div class="form-group">
+							<label for="email">Email</label>
+							<input id="email" name="email" type="email" value="%s" required>
+						</div>
+						<button type="submit" class="btn btn-primary">Save Profile</button>
+					</form>
 				</div>
-				<div class="form-group">
-					<label for="email">Email</label>
-					<input id="email" name="email" type="email" value="%s" required>
-				</div>
-				<button type="submit" class="btn btn-primary">Save Profile</button>
-			</form>
+			</details>
 		</section>
 
-		<section class="panel-card">
-			<h2>Change Password</h2>
-			%s
-			<form method="post" action="/profile/password">
-				<div class="form-group">
-					<label for="current_password">Current Password</label>
-					<input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+		<section class="panel-card panel-collapsible">
+			<details%s>
+				<summary><h2>Change Password</h2></summary>
+				<div class="panel-collapsible-body">
+					%s
+					<form method="post" action="/profile/password">
+						<div class="form-group">
+							<label for="current_password">Current Password</label>
+							<input id="current_password" name="current_password" type="password" autocomplete="current-password" required>
+						</div>
+						<div class="form-group">
+							<label for="new_password">New Password</label>
+							<input id="new_password" name="new_password" type="password" minlength="6" autocomplete="new-password" required>
+						</div>
+						<div class="form-group">
+							<label for="confirm_password">Confirm New Password</label>
+							<input id="confirm_password" name="confirm_password" type="password" minlength="6" autocomplete="new-password" required>
+						</div>
+						<button type="submit" class="btn btn-primary">Update Password</button>
+					</form>
 				</div>
-				<div class="form-group">
-					<label for="new_password">New Password</label>
-					<input id="new_password" name="new_password" type="password" minlength="6" autocomplete="new-password" required>
-				</div>
-				<div class="form-group">
-					<label for="confirm_password">Confirm New Password</label>
-					<input id="confirm_password" name="confirm_password" type="password" minlength="6" autocomplete="new-password" required>
-				</div>
-				<button type="submit" class="btn btn-primary">Update Password</button>
-			</form>
+			</details>
 		</section>
 
 		<section id="profile-hearts">

@@ -633,6 +633,52 @@ main {
 	color: var(--ctp-lavender);
 }
 
+.panel-collapsible {
+	padding: 0;
+}
+
+.panel-collapsible summary {
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+	padding: 1.15rem 1.5rem;
+	cursor: pointer;
+	list-style: none;
+	user-select: none;
+}
+
+.panel-collapsible summary::-webkit-details-marker {
+	display: none;
+}
+
+.panel-collapsible summary::before {
+	content: "";
+	width: 0.45rem;
+	height: 0.45rem;
+	border-right: 2px solid var(--ctp-overlay2);
+	border-bottom: 2px solid var(--ctp-overlay2);
+	transform: rotate(-45deg);
+	transition: transform 0.15s ease, border-color 0.15s ease;
+	flex-shrink: 0;
+}
+
+.panel-collapsible details[open] > summary::before {
+	transform: rotate(45deg);
+	border-color: var(--ctp-lavender);
+}
+
+.panel-collapsible summary:hover::before {
+	border-color: var(--ctp-lavender);
+}
+
+.panel-collapsible summary h2 {
+	margin: 0;
+}
+
+.panel-collapsible-body {
+	padding: 0 1.5rem 1.5rem;
+}
+
 .profile-header {
 	background-color: var(--ctp-mantle);
 	border: 1px solid var(--ctp-surface0);
