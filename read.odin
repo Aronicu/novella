@@ -307,9 +307,11 @@ skip_raw_element :: proc(html: string, start: int, tag_lower: string) -> int {
 	return n
 }
 
-rewrite_chapter_html :: proc(html: string, base_path: string, volume_id: i64, chapters: []Chapter_Entry, allocator := context.temp_allocator) -> string {
+rewrite_chapter_html :: proc(html: string, base_path: string, volume_id: i64, chapters: []Chapter_Entry, allocator := context.temp_allocator, para_counter: ^int = nil) -> string {
 	sb := strings.builder_make(0, len(html), allocator)
 	svg_depth := 0
+	local_para_counter := 0
+	p_counter := para_counter if para_counter != nil else &local_para_counter
 	n := len(html)
 	pos := 0
 
@@ -392,6 +394,7 @@ rewrite_chapter_html :: proc(html: string, base_path: string, volume_id: i64, ch
 
 		self_closing := false
 		closed := false
+		has_id := false
 
 		for i < n {
 			ws_start := i
@@ -475,6 +478,10 @@ rewrite_chapter_html :: proc(html: string, base_path: string, volume_id: i64, ch
 			decoded_val := decode_basic_xml_entities(val_inner, context.temp_allocator)
 			trimmed_val := strings.trim_space(decoded_val)
 
+			if attr_lower == "id" && len(trimmed_val) > 0 {
+				has_id = true
+			}
+
 			is_asset := ((tag_lower == "img" || tag_lower == "source" || tag_lower == "video" || tag_lower == "audio") && attr_lower == "src") ||
 				(tag_lower == "video" && attr_lower == "poster") ||
 				(tag_lower == "image" && (attr_lower == "xlink:href" || attr_lower == "href"))
@@ -506,6 +513,12 @@ rewrite_chapter_html :: proc(html: string, base_path: string, volume_id: i64, ch
 		}
 
 		if closed {
+			if tag_lower == "p" && svg_depth == 0 {
+				p_counter^ += 1
+				if !has_id {
+					fmt.sbprintf(&sb, ` id="para-%d"`, p_counter^)
+				}
+			}
 			if self_closing {
 				if svg_depth == 0 && !is_void_html_tag(tag_lower) && tag_lower != "svg" {
 					strings.write_string(&sb, "></")
@@ -529,6 +542,7 @@ rewrite_chapter_html :: proc(html: string, base_path: string, volume_id: i64, ch
 
 load_chapter_content :: proc(book: ^epub.Book, volume_id: i64, chapters: []Chapter_Entry, chapter_index: int, allocator := context.temp_allocator) -> (content_html: string, err: epub.Error) {
 	sb := strings.builder_make(allocator)
+	para_counter := 0
 	start_spine, end_spine := chapter_spine_range(book, chapters, chapter_index - 1)
 	if start_spine >= 0 {
 		wrote_any := false
@@ -545,7 +559,7 @@ load_chapter_content :: proc(book: ^epub.Book, volume_id: i64, chapters: []Chapt
 				return "", read_err
 			}
 			body := extract_body_inner_html(string(raw_bytes))
-			rewritten := rewrite_chapter_html(body, item.path, volume_id, chapters, context.temp_allocator)
+			rewritten := rewrite_chapter_html(body, item.path, volume_id, chapters, context.temp_allocator, &para_counter)
 			if wrote_any && len(rewritten) > 0 {
 				strings.write_byte(&sb, '\n')
 			}
@@ -559,13 +573,32 @@ load_chapter_content :: proc(book: ^epub.Book, volume_id: i64, chapters: []Chapt
 			return "", read_err
 		}
 		body := extract_body_inner_html(string(raw_bytes))
-		rewritten := rewrite_chapter_html(body, target.path, volume_id, chapters, context.temp_allocator)
+		rewritten := rewrite_chapter_html(body, target.path, volume_id, chapters, context.temp_allocator, &para_counter)
 		strings.write_string(&sb, rewritten)
 	}
 	return strings.to_string(sb), nil
 }
 
-render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: string, prev_href: string, next_href: string, user: ^User = nil) -> string {
+render_reader_complete_control :: proc(volume_id: i64, chapter_num: int, completed: bool, logged_in: bool) -> string {
+	if !logged_in || chapter_num <= 0 {
+		return ""
+	}
+	cls := " completed" if completed else ""
+	pressed := "true" if completed else "false"
+	label := "Completed" if completed else "Mark Chapter Completed"
+	return fmt.tprintf(
+		`<form id="reader-complete-control" class="reader-complete-form" method="post" action="/read/%d/%d/toggle" data-on:submit__prevent="@post('/read/%d/%d/toggle')"><button type="submit" class="reader-complete-btn%s" aria-pressed="%s"><span class="check-mark">&#10003;</span><span>%s</span></button></form>`,
+		volume_id,
+		chapter_num,
+		volume_id,
+		chapter_num,
+		cls,
+		pressed,
+		label,
+	)
+}
+
+render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: string, prev_href: string, next_href: string, user: ^User = nil, chapter_num: int = 0, completed: bool = false) -> string {
 	prev_html := `<span class="reader-prev"></span>`
 	if len(prev_href) > 0 {
 		prev_html = fmt.tprintf(`<a class="reader-prev" href="%s">&lt;Prev</a>`, escape_html(prev_href))
@@ -577,10 +610,18 @@ render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: str
 	escaped_series := escape_html(vol.series_name)
 	escaped_volume := escape_html(vol.name)
 	escaped_chapter := escape_html(chapter_label)
+	logged_in := user != nil
+	logged_in_str := "true" if logged_in else "false"
+	completed_str := "true" if completed else "false"
+	complete_html := render_reader_complete_control(vol.id, chapter_num, completed, logged_in)
 	return fmt.tprintf(
 		READ_PAGE_TEMPLATE,
 		escaped_chapter,
 		escaped_volume,
+		vol.id,
+		chapter_num,
+		logged_in_str,
+		completed_str,
 		render_site_header(user),
 		vol.series_id,
 		escaped_series,
@@ -589,6 +630,7 @@ render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: str
 		prev_html,
 		next_html,
 		content_html,
+		complete_html,
 		prev_html,
 		next_html,
 	)

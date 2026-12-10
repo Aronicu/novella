@@ -69,6 +69,8 @@ test_rewrite_chapter_html :: proc(t: ^testing.T) {
 <style>.x{}</style>
 <script>console.log(1)</script>
 <p><span id="pg_9"/>Hello<br/></p>
+<p>Second paragraph</p>
+<p id="keep-me">Third paragraph</p>
 <img alt="ins" src="../Images/Insert1.jpg"/>
 <img src="../Images/my image.jpg"/>
 <img src="https://example.com/a.png"/>
@@ -92,8 +94,10 @@ test_rewrite_chapter_html :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(out, "<script"))
 	testing.expect(t, !strings.contains(out, "<style"))
 	testing.expect(t, !strings.contains(out, "alert(1)"))
-	testing.expect(t, strings.contains(out, `<span id="pg_9"></span>`))
-	testing.expect(t, strings.contains(out, `<br/>`))
+	testing.expect(t, strings.contains(out, `<p id="para-1"><span id="pg_9"></span>Hello<br/></p>`))
+	testing.expect(t, strings.contains(out, `<p id="para-2">Second paragraph</p>`))
+	testing.expect(t, strings.contains(out, `<p id="keep-me">Third paragraph</p>`))
+	testing.expect(t, !strings.contains(out, `id="keep-me" id="para-`))
 	testing.expect(t, strings.contains(out, `src="/epub/7/OEBPS/Images/Insert1.jpg"`))
 	testing.expect(t, strings.contains(out, `src="/epub/7/OEBPS/Images/my%20image.jpg"`))
 	testing.expect(t, strings.contains(out, `src="https://example.com/a.png"`))
@@ -155,4 +159,19 @@ test_render_read :: proc(t: ^testing.T) {
 	html_first := render_read(vol, "Cover", "<img src=\"/epub/5/cover.jpg\"/>", "", "/read/5/2")
 	testing.expect(t, !strings.contains(html_first, `&lt;Prev`))
 	testing.expect(t, strings.contains(html_first, `<a class="reader-next" href="/read/5/2">Next&gt;</a>`))
+}
+
+@(test)
+test_rewrite_chapter_html_para_counter_continuity :: proc(t: ^testing.T) {
+	chapters := [1]Chapter_Entry{
+		{label = "Ch 1", path = "OEBPS/Text/chapter1.xhtml"},
+	}
+	counter := 0
+	part1 := rewrite_chapter_html("<p>A</p><p>B</p>", "OEBPS/Text/chapter1.xhtml", 1, chapters[:], context.temp_allocator, &counter)
+	part2 := rewrite_chapter_html("<p>C</p>", "OEBPS/Text/chapter2.xhtml", 1, chapters[:], context.temp_allocator, &counter)
+
+	testing.expect_value(t, counter, 3)
+	testing.expect(t, strings.contains(part1, `<p id="para-1">A</p>`))
+	testing.expect(t, strings.contains(part1, `<p id="para-2">B</p>`))
+	testing.expect(t, strings.contains(part2, `<p id="para-3">C</p>`))
 }

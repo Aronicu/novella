@@ -1,0 +1,142 @@
+(function () {
+	const main = document.getElementById('reader-page');
+	if (!main || main.dataset.loggedIn !== 'true') {
+		return;
+	}
+
+	const volumeId = main.dataset.volumeId;
+	const chapter = main.dataset.chapter;
+	if (!volumeId || !chapter || chapter === '0') {
+		return;
+	}
+
+	let isCompleted = main.dataset.completed === 'true';
+	const paras = Array.from(document.querySelectorAll('#reader-content p[id]'));
+	let lastSentPara = window.location.hash ? decodeURIComponent(window.location.hash.slice(1)) : '';
+	let lastSentCompleted = isCompleted;
+	let manualUnchecked = false;
+	let hasUserScrolled = false;
+	let ready = false;
+	let debounceTimer = null;
+
+	setTimeout(function () {
+		ready = true;
+	}, 300);
+
+	function getCurrentParagraphId() {
+		if (paras.length === 0) {
+			return '';
+		}
+		for (let i = 0; i < paras.length; i += 1) {
+			if (paras[i].getBoundingClientRect().bottom > 16) {
+				return paras[i].id;
+			}
+		}
+		return paras[paras.length - 1].id;
+	}
+
+	function isNearBottom() {
+		return document.documentElement.scrollHeight > window.innerHeight + 80 &&
+			window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 120;
+	}
+
+	function syncReaderCompleteUi(completed) {
+		const btn = document.querySelector('#reader-complete-control button');
+		if (!btn) {
+			return;
+		}
+		if (completed) {
+			btn.classList.add('completed');
+			btn.setAttribute('aria-pressed', 'true');
+		} else {
+			btn.classList.remove('completed');
+			btn.setAttribute('aria-pressed', 'false');
+		}
+		const spans = btn.querySelectorAll('span');
+		if (spans.length > 1) {
+			spans[1].textContent = completed ? 'Completed' : 'Mark Chapter Completed';
+		}
+	}
+
+	function sendProgress(paraId, completed, useBeacon) {
+		if (paraId === lastSentPara && completed === lastSentCompleted) {
+			return;
+		}
+		lastSentPara = paraId;
+		lastSentCompleted = completed;
+
+		const params = new URLSearchParams();
+		params.set('volume_id', volumeId);
+		params.set('chapter', chapter);
+		params.set('paragraph_id', paraId);
+		params.set('completed', completed ? '1' : '0');
+
+		if (useBeacon && navigator.sendBeacon) {
+			navigator.sendBeacon('/progress/read', params);
+			return;
+		}
+
+		fetch('/progress/read', {
+			method: 'POST',
+			body: params,
+			keepalive: true
+		}).catch(function () {});
+	}
+
+	main.addEventListener('click', function (ev) {
+		const toggleBtn = ev.target.closest('.reader-complete-btn');
+		if (toggleBtn) {
+			const wasPressed = toggleBtn.getAttribute('aria-pressed') === 'true';
+			if (wasPressed) {
+				manualUnchecked = true;
+				isCompleted = false;
+				lastSentCompleted = false;
+			} else {
+				manualUnchecked = false;
+				isCompleted = true;
+				lastSentCompleted = true;
+			}
+			return;
+		}
+
+		const nextLink = ev.target.closest('a.reader-next');
+		if (nextLink && !isCompleted && !manualUnchecked) {
+			isCompleted = true;
+			sendProgress(getCurrentParagraphId(), true, true);
+		}
+	});
+
+	window.addEventListener('scroll', function () {
+		if (!ready) {
+			return;
+		}
+		hasUserScrolled = true;
+		if (debounceTimer !== null) {
+			clearTimeout(debounceTimer);
+		}
+		debounceTimer = setTimeout(function () {
+			debounceTimer = null;
+			const paraId = getCurrentParagraphId();
+			if (paraId) {
+				history.replaceState(null, '', '#' + paraId);
+			}
+			if (!isCompleted && !manualUnchecked && isNearBottom()) {
+				isCompleted = true;
+				syncReaderCompleteUi(true);
+			}
+			sendProgress(paraId, isCompleted, false);
+		}, 500);
+	}, { passive: true });
+
+	document.addEventListener('visibilitychange', function () {
+		if (document.visibilityState === 'hidden' && hasUserScrolled) {
+			sendProgress(getCurrentParagraphId(), isCompleted, true);
+		}
+	});
+
+	window.addEventListener('pagehide', function () {
+		if (hasUserScrolled) {
+			sendProgress(getCurrentParagraphId(), isCompleted, true);
+		}
+	});
+})();

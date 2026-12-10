@@ -852,3 +852,328 @@ main {
 	font-size: 0.85rem;
 	color: var(--ctp-subtext0);
 }
+
+.series-actions {
+	display: flex;
+	align-items: center;
+	gap: 0.75rem;
+	flex-wrap: wrap;
+	margin-top: 1rem;
+}
+
+.series-actions #heart-control {
+	margin-top: 0;
+}
+
+.continue-btn {
+	display: inline-flex;
+	align-items: center;
+	padding: 0.45rem 0.95rem;
+	border-radius: 8px;
+	background-color: var(--ctp-mauve);
+	border: 1px solid var(--ctp-mauve);
+	color: var(--ctp-crust);
+	font-size: 0.9rem;
+	font-weight: 600;
+	text-decoration: none;
+	transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.continue-btn:hover {
+	background-color: var(--ctp-lavender);
+	border-color: var(--ctp-lavender);
+	color: var(--ctp-crust);
+}
+
+.volume-progress {
+	margin-left: auto;
+	padding: 0.15rem 0.55rem;
+	border-radius: 999px;
+	font-size: 0.78rem;
+	font-weight: 600;
+	color: var(--ctp-subtext0);
+	background-color: var(--ctp-surface0);
+	border: 1px solid var(--ctp-surface1);
+}
+
+.volume-progress.completed {
+	color: var(--ctp-green);
+	background-color: rgba(166, 227, 161, 0.14);
+	border-color: var(--ctp-green);
+}
+
+.toc-row {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	flex-wrap: wrap;
+	vertical-align: middle;
+}
+
+.chapter-check-form {
+	margin: 0;
+	display: inline-flex;
+	align-items: center;
+}
+
+.chapter-check-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.3rem;
+	height: 1.3rem;
+	padding: 0;
+	border-radius: 4px;
+	border: 1px solid var(--ctp-surface2);
+	background-color: var(--ctp-base);
+	color: transparent;
+	font-size: 0.8rem;
+	font-weight: 700;
+	line-height: 1;
+	cursor: pointer;
+	transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.chapter-check-btn:hover {
+	border-color: var(--ctp-green);
+	color: var(--ctp-overlay2);
+}
+
+.chapter-check-btn.completed {
+	background-color: rgba(166, 227, 161, 0.18);
+	border-color: var(--ctp-green);
+	color: var(--ctp-green);
+}
+
+.toc-link.completed {
+	color: var(--ctp-overlay2);
+}
+
+.toc-status {
+	font-size: 0.75rem;
+	font-weight: 600;
+	padding: 0.05rem 0.45rem;
+	border-radius: 999px;
+	background-color: rgba(137, 180, 250, 0.14);
+	border: 1px solid var(--ctp-blue);
+	color: var(--ctp-blue);
+}
+
+#continue-reading {
+	margin-bottom: 2rem;
+}
+
+#continue-reading h2 {
+	margin: 0 0 1rem;
+	padding-bottom: 0.4rem;
+	font-size: 1.25rem;
+	font-weight: 600;
+	color: var(--ctp-mauve);
+	border-bottom: 1px solid var(--ctp-surface1);
+}
+
+.continue-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+	gap: 1rem;
+}
+
+.continue-card {
+	display: flex;
+	gap: 0.85rem;
+	align-items: center;
+	padding: 0.75rem;
+	background-color: var(--ctp-mantle);
+	border: 1px solid var(--ctp-surface0);
+	border-radius: 10px;
+	text-decoration: none;
+	color: inherit;
+	transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.continue-card:hover {
+	transform: translateY(-2px);
+	border-color: var(--ctp-lavender);
+}
+
+.continue-card img {
+	width: 56px;
+	height: 84px;
+	flex-shrink: 0;
+	object-fit: cover;
+	border-radius: 6px;
+	background-color: var(--ctp-surface0);
+}
+
+.continue-card-body {
+	min-width: 0;
+	flex: 1;
+}
+
+.continue-card-body h3 {
+	margin: 0;
+	font-size: 0.95rem;
+	font-weight: 600;
+	color: var(--ctp-text);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.continue-volume,
+.continue-chapter {
+	margin: 0.15rem 0 0;
+	font-size: 0.82rem;
+	color: var(--ctp-subtext0);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.continue-chapter {
+	color: var(--ctp-blue);
+	margin-bottom: 0.35rem;
+}
+
+.history-list {
+	display: flex;
+	flex-direction: column;
+	gap: 0.85rem;
+}
+
+.history-row {
+	display: flex;
+	align-items: center;
+	gap: 1rem;
+	padding: 0.85rem 1rem;
+	background-color: var(--ctp-mantle);
+	border: 1px solid var(--ctp-surface0);
+	border-radius: 10px;
+}
+
+.history-row.completed {
+	border-color: rgba(166, 227, 161, 0.35);
+}
+
+.history-cover {
+	width: 52px;
+	height: 78px;
+	flex-shrink: 0;
+	object-fit: cover;
+	border-radius: 6px;
+	background-color: var(--ctp-surface0);
+}
+
+.history-info {
+	flex: 1;
+	min-width: 0;
+}
+
+.history-series,
+.history-volume,
+.history-chapter {
+	margin: 0;
+}
+
+.history-series a {
+	font-weight: 600;
+	color: var(--ctp-lavender);
+	text-decoration: none;
+}
+
+.history-series a:hover {
+	text-decoration: underline;
+}
+
+.history-volume {
+	font-size: 0.875rem;
+	color: var(--ctp-subtext0);
+}
+
+.history-chapter {
+	margin-top: 0.15rem;
+	font-size: 0.95rem;
+}
+
+.history-chapter a {
+	color: var(--ctp-text);
+	text-decoration: none;
+}
+
+.history-chapter a:hover {
+	color: var(--ctp-blue);
+	text-decoration: underline;
+}
+
+.history-meta {
+	display: flex;
+	align-items: center;
+	gap: 0.65rem;
+	flex-wrap: wrap;
+	margin-top: 0.35rem;
+}
+
+.history-badge {
+	display: inline-block;
+	padding: 0.1rem 0.5rem;
+	border-radius: 999px;
+	font-size: 0.75rem;
+	font-weight: 600;
+	background-color: rgba(137, 180, 250, 0.14);
+	border: 1px solid var(--ctp-blue);
+	color: var(--ctp-blue);
+}
+
+.history-badge.completed {
+	background-color: rgba(166, 227, 161, 0.14);
+	border-color: var(--ctp-green);
+	color: var(--ctp-green);
+}
+
+.history-time {
+	font-size: 0.78rem;
+	color: var(--ctp-overlay2);
+}
+
+.reader-complete-form {
+	display: flex;
+	justify-content: center;
+	margin-top: 2rem;
+}
+
+.reader-complete-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.55rem 1.15rem;
+	border-radius: 8px;
+	border: 1px solid var(--ctp-surface1);
+	background-color: var(--ctp-surface0);
+	color: var(--ctp-subtext1);
+	font-family: var(--font-sans);
+	font-size: 0.925rem;
+	font-weight: 600;
+	cursor: pointer;
+	transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.reader-complete-btn:hover {
+	background-color: var(--ctp-surface1);
+	border-color: var(--ctp-green);
+	color: var(--ctp-text);
+}
+
+.reader-complete-btn.completed {
+	background-color: rgba(166, 227, 161, 0.16);
+	border-color: var(--ctp-green);
+	color: var(--ctp-green);
+}
+
+#reader-content p[id] {
+	scroll-margin-top: 1.5rem;
+}
+
+#reader-content p:target {
+	background-color: rgba(203, 166, 247, 0.12);
+	border-radius: 4px;
+}

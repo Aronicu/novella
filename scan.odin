@@ -126,6 +126,20 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 			FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
 		);
 		CREATE INDEX IF NOT EXISTS idx_user_hearts_series ON user_hearts(series_id);
+		CREATE TABLE IF NOT EXISTS user_progress (
+			user_id INTEGER NOT NULL,
+			volume_id INTEGER NOT NULL,
+			chapter INTEGER NOT NULL,
+			chapter_label TEXT NOT NULL DEFAULT '',
+			paragraph_id TEXT NOT NULL DEFAULT '',
+			completed INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL,
+			PRIMARY KEY (user_id, volume_id, chapter),
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+			FOREIGN KEY (volume_id) REFERENCES volumes(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_user_progress_user_updated ON user_progress(user_id, updated_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_user_progress_user_volume ON user_progress(user_id, volume_id);
 	`)
 	if err != nil {
 		return err

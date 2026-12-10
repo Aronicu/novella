@@ -2,9 +2,11 @@ package main
 
 import "core:fmt"
 import "core:log"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:terminal"
+import "core:time"
 import http "core:http/server"
 import "epub"
 import "sqlite3"
@@ -17,6 +19,7 @@ LOGIN_TEMPLATE :: #load("views/login.html", string)
 SIGNUP_TEMPLATE :: #load("views/signup.html", string)
 PROFILE_TEMPLATE :: #load("views/profile.html", string)
 ADMIN_TEMPLATE :: #load("views/admin.html", string)
+HISTORY_TEMPLATE :: #load("views/history.html", string)
 
 App :: struct {
 	db:          ^sqlite3.Sqlite3,
@@ -56,7 +59,68 @@ escape_html :: proc(s: string, allocator := context.temp_allocator) -> string {
 	return strings.to_string(sb)
 }
 
-write_toc_html :: proc(sb: ^strings.Builder, volume_id: i64, entries: []epub.Toc_Entry, chapter_counter: ^int) {
+count_toc_chapters :: proc(entries: []epub.Toc_Entry) -> int {
+	count := 0
+	for entry in entries {
+		if len(entry.path) > 0 && !is_external_uri(entry.path) {
+			count += 1
+		}
+		if len(entry.children) > 0 {
+			count += count_toc_chapters(entry.children)
+		}
+	}
+	return count
+}
+
+render_toc_row :: proc(
+	volume_id: i64,
+	chapter_num: int,
+	label: string,
+	fallback_fragment: string,
+	progress: Chapter_Progress,
+	has_progress: bool,
+	logged_in: bool,
+) -> string {
+	if !logged_in {
+		href := format_chapter_href(volume_id, chapter_num, fallback_fragment, context.temp_allocator)
+		return fmt.tprintf(`<a href="%s">%s</a>`, escape_html(href), escape_html(label))
+	}
+	completed := has_progress && progress.completed
+	para_id := progress.paragraph_id if has_progress else ""
+	href := format_progress_href(volume_id, chapter_num, fallback_fragment, para_id, completed, context.temp_allocator)
+	row_cls := " completed" if completed else ""
+	btn_cls := " completed" if completed else ""
+	link_cls := " completed" if completed else ""
+	pressed := "true" if completed else "false"
+	title := "Mark chapter unread" if completed else "Mark chapter completed"
+	status_html := `<span class="toc-status">In progress</span>` if (!completed && len(para_id) > 0) else ""
+	return fmt.tprintf(
+		`<div id="toc-row-%d-%d" class="toc-row%s"><form class="chapter-check-form" method="post" action="/progress/%d/%d/toggle" data-on:submit__prevent="@post('/progress/%d/%d/toggle')"><button type="submit" class="chapter-check-btn%s" aria-pressed="%s" title="%s">&#10003;</button></form><a class="toc-link%s" href="%s">%s</a>%s</div>`,
+		volume_id,
+		chapter_num,
+		row_cls,
+		volume_id,
+		chapter_num,
+		volume_id,
+		chapter_num,
+		btn_cls,
+		pressed,
+		title,
+		link_cls,
+		escape_html(href),
+		escape_html(label),
+		status_html,
+	)
+}
+
+write_toc_html :: proc(
+	sb: ^strings.Builder,
+	volume_id: i64,
+	entries: []epub.Toc_Entry,
+	chapter_counter: ^int,
+	progress_map: ^map[Chapter_Key]Chapter_Progress = nil,
+	logged_in := false,
+) {
 	if len(entries) == 0 {
 		return
 	}
@@ -65,17 +129,17 @@ write_toc_html :: proc(sb: ^strings.Builder, volume_id: i64, entries: []epub.Toc
 		strings.write_string(sb, "<li>")
 		if len(entry.path) > 0 && !is_external_uri(entry.path) {
 			chapter_counter^ += 1
-			href := format_chapter_href(volume_id, chapter_counter^, entry.fragment, context.temp_allocator)
-			strings.write_string(sb, "<a href=\"")
-			strings.write_string(sb, escape_html(href))
-			strings.write_string(sb, "\">")
-			strings.write_string(sb, escape_html(entry.label))
-			strings.write_string(sb, "</a>")
+			prog := Chapter_Progress{}
+			has_prog := false
+			if progress_map != nil {
+				prog, has_prog = progress_map[Chapter_Key{volume_id = volume_id, chapter = i64(chapter_counter^)}]
+			}
+			strings.write_string(sb, render_toc_row(volume_id, chapter_counter^, entry.label, entry.fragment, prog, has_prog, logged_in))
 		} else {
 			strings.write_string(sb, escape_html(entry.label))
 		}
 		if len(entry.children) > 0 {
-			write_toc_html(sb, volume_id, entry.children, chapter_counter)
+			write_toc_html(sb, volume_id, entry.children, chapter_counter, progress_map, logged_in)
 		}
 		strings.write_string(sb, "</li>")
 	}
@@ -89,6 +153,7 @@ render_site_header :: proc(user: ^User) -> string {
 		if user.is_admin {
 			strings.write_string(&nav, `<a href="/admin">Admin</a>`)
 		}
+		strings.write_string(&nav, `<a href="/history">History</a>`)
 		fmt.sbprintf(&nav, `<a href="/profile">@%s</a>`, escape_html(user.username))
 		strings.write_string(&nav, `<form method="post" action="/logout" class="nav-logout-form"><button type="submit" class="nav-btn">Log Out</button></form>`)
 	} else {
@@ -144,30 +209,162 @@ render_series_cards :: proc(series_list: []Series) -> string {
 	return strings.to_string(cards)
 }
 
-render_index :: proc(series_list: []Series, user: ^User = nil) -> string {
-	return fmt.tprintf(INDEX_TEMPLATE, render_site_header(user), render_series_cards(series_list))
+render_continue_reading_section :: proc(items: []History_Entry) -> string {
+	if len(items) == 0 {
+		return ""
+	}
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `<section id="continue-reading"><h2>Continue Reading</h2><div class="continue-grid">`)
+	for item in items {
+		cover := cover_url(item.volume_cover)
+		if len(cover) == 0 {
+			cover = cover_url(item.series_cover)
+		}
+		href := format_progress_href(item.volume_id, int(item.chapter), "", item.paragraph_id, item.completed, context.temp_allocator)
+		ch_label := item.chapter_label if len(item.chapter_label) > 0 else fmt.tprintf("Chapter %d", item.chapter)
+		status_cls := " completed" if item.completed else ""
+		status_text := "Completed" if item.completed else "In progress"
+		fmt.sbprintf(
+			&sb,
+			`<a class="continue-card" href="%s"><img src="%s" alt="%s"><div class="continue-card-body"><h3>%s</h3><p class="continue-volume">%s</p><p class="continue-chapter">%s</p><span class="history-badge%s">%s</span></div></a>`,
+			escape_html(href),
+			escape_html(cover),
+			escape_html(item.series_name),
+			escape_html(item.series_name),
+			escape_html(item.volume_name),
+			escape_html(ch_label),
+			status_cls,
+			status_text,
+		)
+	}
+	strings.write_string(&sb, `</div></section>`)
+	return strings.to_string(sb)
 }
 
-render_series :: proc(s: Series, volume_tocs: [][]epub.Toc_Entry, user: ^User = nil, hearted := false, heart_count: i64 = 0) -> string {
+render_index :: proc(series_list: []Series, user: ^User = nil, continue_items: []History_Entry = nil) -> string {
+	return fmt.tprintf(
+		INDEX_TEMPLATE,
+		render_site_header(user),
+		render_continue_reading_section(continue_items),
+		render_series_cards(series_list),
+	)
+}
+
+render_volume_progress_badge :: proc(volume_id: i64, completed_count: int, total_count: int, logged_in: bool) -> string {
+	if !logged_in || total_count <= 0 {
+		return ""
+	}
+	if completed_count >= total_count {
+		return fmt.tprintf(`<span id="volume-progress-%d" class="volume-progress completed">&#10003; %d / %d</span>`, volume_id, completed_count, total_count)
+	}
+	return fmt.tprintf(`<span id="volume-progress-%d" class="volume-progress">%d / %d</span>`, volume_id, completed_count, total_count)
+}
+
+render_series_continue :: proc(s: Series, volume_tocs: [][]epub.Toc_Entry, progress_items: []Chapter_Progress, logged_in: bool) -> string {
+	if !logged_in || len(progress_items) == 0 {
+		return `<div id="series-continue"></div>`
+	}
+	latest := progress_items[0]
+	latest_label := latest.chapter_label if len(latest.chapter_label) > 0 else fmt.tprintf("Chapter %d", latest.chapter)
+	if !latest.completed {
+		href := format_progress_href(latest.volume_id, int(latest.chapter), "", latest.paragraph_id, false, context.temp_allocator)
+		return fmt.tprintf(
+			`<div id="series-continue"><a class="continue-btn" href="%s">Continue: %s</a></div>`,
+			escape_html(href),
+			escape_html(latest_label),
+		)
+	}
+
+	vol_idx := -1
+	for v, i in s.volumes {
+		if v.id == latest.volume_id {
+			vol_idx = i
+			break
+		}
+	}
+
+	if vol_idx >= 0 && vol_idx < len(volume_tocs) {
+		ch_list := make([dynamic]Chapter_Entry, context.temp_allocator)
+		collect_toc_chapters(volume_tocs[vol_idx], &ch_list)
+		if latest.chapter >= 1 && int(latest.chapter) < len(ch_list) {
+			next_ch := ch_list[int(latest.chapter)]
+			href := format_chapter_href(s.volumes[vol_idx].id, int(latest.chapter) + 1, next_ch.fragment, context.temp_allocator)
+			return fmt.tprintf(
+				`<div id="series-continue"><a class="continue-btn" href="%s">Next: %s</a></div>`,
+				escape_html(href),
+				escape_html(next_ch.label),
+			)
+		}
+		for k := vol_idx + 1; k < len(s.volumes) && k < len(volume_tocs); k += 1 {
+			next_list := make([dynamic]Chapter_Entry, context.temp_allocator)
+			collect_toc_chapters(volume_tocs[k], &next_list)
+			if len(next_list) > 0 {
+				href := format_chapter_href(s.volumes[k].id, 1, next_list[0].fragment, context.temp_allocator)
+				return fmt.tprintf(
+					`<div id="series-continue"><a class="continue-btn" href="%s">Next: %s</a></div>`,
+					escape_html(href),
+					escape_html(next_list[0].label),
+				)
+			}
+		}
+	}
+
+	href := format_chapter_href(latest.volume_id, int(latest.chapter), "", context.temp_allocator)
+	return fmt.tprintf(
+		`<div id="series-continue"><a class="continue-btn" href="%s">Last Read: %s</a></div>`,
+		escape_html(href),
+		escape_html(latest_label),
+	)
+}
+
+render_series :: proc(
+	s: Series,
+	volume_tocs: [][]epub.Toc_Entry,
+	user: ^User = nil,
+	hearted := false,
+	heart_count: i64 = 0,
+	progress_items: []Chapter_Progress = nil,
+) -> string {
+	logged_in := user != nil
+	progress_map := make(map[Chapter_Key]Chapter_Progress, context.temp_allocator)
+	if logged_in {
+		for item in progress_items {
+			progress_map[Chapter_Key{volume_id = item.volume_id, chapter = item.chapter}] = item
+		}
+	}
+
 	volumes_html := strings.builder_make(context.temp_allocator)
 	for v, i in s.volumes {
 		toc_html := strings.builder_make(context.temp_allocator)
+		total_chapters := 0
+		completed_chapters := 0
 		if i < len(volume_tocs) {
+			total_chapters = count_toc_chapters(volume_tocs[i])
+			if logged_in {
+				for item in progress_items {
+					if item.volume_id == v.id && item.completed && item.chapter >= 1 && int(item.chapter) <= total_chapters {
+						completed_chapters += 1
+					}
+				}
+			}
 			chapter_counter := 0
-			write_toc_html(&toc_html, v.id, volume_tocs[i], &chapter_counter)
+			write_toc_html(&toc_html, v.id, volume_tocs[i], &chapter_counter, &progress_map, logged_in)
 		}
 		escaped_vol_name := escape_html(v.name)
+		badge_html := render_volume_progress_badge(v.id, completed_chapters, total_chapters, logged_in)
 		cover_html := ""
 		vol_cover := cover_url(v.cover_path)
 		if len(vol_cover) > 0 {
 			cover_html = fmt.tprintf(`<img class="volume-cover" src="%s" alt="%s" loading="lazy">`, escape_html(vol_cover), escaped_vol_name)
 		}
-		fmt.sbprintf(&volumes_html, VOLUME_TEMPLATE, v.id, escaped_vol_name, cover_html, strings.to_string(toc_html))
+		fmt.sbprintf(&volumes_html, VOLUME_TEMPLATE, v.id, escaped_vol_name, badge_html, cover_html, strings.to_string(toc_html))
 	}
 	escaped_name := escape_html(s.name)
 	escaped_author := escape_html(s.author)
 	cover := cover_url(s.cover_path)
-	heart_html := render_heart_control(s.id, hearted, heart_count, user != nil)
+	heart_html := render_heart_control(s.id, hearted, heart_count, logged_in)
+	continue_html := render_series_continue(s, volume_tocs, progress_items, logged_in)
+	actions_html := fmt.tprintf(`<div class="series-actions">%s%s</div>`, heart_html, continue_html)
 	return fmt.tprintf(
 		SERIES_PAGE_TEMPLATE,
 		escaped_name,
@@ -176,9 +373,62 @@ render_series :: proc(s: Series, volume_tocs: [][]epub.Toc_Entry, user: ^User = 
 		escaped_name,
 		escaped_name,
 		escaped_author,
-		heart_html,
+		actions_html,
 		strings.to_string(volumes_html),
 	)
+}
+
+render_history_row :: proc(item: History_Entry) -> string {
+	cover := cover_url(item.volume_cover)
+	if len(cover) == 0 {
+		cover = cover_url(item.series_cover)
+	}
+	href := format_progress_href(item.volume_id, int(item.chapter), "", item.paragraph_id, item.completed, context.temp_allocator)
+	ch_label := item.chapter_label if len(item.chapter_label) > 0 else fmt.tprintf("Chapter %d", item.chapter)
+	row_cls := " completed" if item.completed else ""
+	btn_cls := " completed" if item.completed else ""
+	pressed := "true" if item.completed else "false"
+	title := "Mark chapter unread" if item.completed else "Mark chapter completed"
+	badge_cls := " completed" if item.completed else ""
+	badge_text := "Completed" if item.completed else "In progress"
+	ts := format_timestamp_utc(item.updated_at, context.temp_allocator)
+	return fmt.tprintf(
+		`<article id="history-row-%d-%d" class="history-row%s"><img class="history-cover" src="%s" alt="%s"><div class="history-info"><p class="history-series"><a href="/series/%d">%s</a></p><p class="history-volume">%s</p><p class="history-chapter"><a href="%s">%s</a></p><div class="history-meta"><span class="history-badge%s">%s</span><span class="history-time">%s</span></div></div><form class="chapter-check-form" method="post" action="/history/%d/%d/toggle" data-on:submit__prevent="@post('/history/%d/%d/toggle')"><button type="submit" class="chapter-check-btn%s" aria-pressed="%s" title="%s">&#10003;</button></form></article>`,
+		item.volume_id,
+		item.chapter,
+		row_cls,
+		escape_html(cover),
+		escape_html(item.series_name),
+		item.series_id,
+		escape_html(item.series_name),
+		escape_html(item.volume_name),
+		escape_html(href),
+		escape_html(ch_label),
+		badge_cls,
+		badge_text,
+		escape_html(ts),
+		item.volume_id,
+		item.chapter,
+		item.volume_id,
+		item.chapter,
+		btn_cls,
+		pressed,
+		title,
+	)
+}
+
+render_history :: proc(user: ^User, items: []History_Entry) -> string {
+	body_html := `<p class="empty-state">You have no reading history yet.</p>`
+	if len(items) > 0 {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `<section class="history-list">`)
+		for item in items {
+			strings.write_string(&sb, render_history_row(item))
+		}
+		strings.write_string(&sb, `</section>`)
+		body_html = strings.to_string(sb)
+	}
+	return fmt.tprintf(HISTORY_TEMPLATE, render_site_header(user), body_html)
 }
 
 render_login :: proc(identifier: string, error_msg: string, user: ^User = nil) -> string {
@@ -330,17 +580,22 @@ handle_index :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	sync.mutex_lock(&app.mutex)
 	series_list, err := list_series_for_user(app.db, user_id, context.temp_allocator)
+	continue_items: []History_Entry = nil
+	cont_err: Progress_Error = nil
+	if has_user && err == nil {
+		continue_items, cont_err = list_continue_reading(app.db, user.id, 4, context.temp_allocator)
+	}
 	sync.mutex_unlock(&app.mutex)
 
-	if err != nil {
-		log.errorf("failed to list series: %v", err)
+	if err != nil || cont_err != nil {
+		log.errorf("failed to list series: %v / %v", err, cont_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
 	}
 
 	user_ptr := &user if has_user else nil
-	http.respond_html(ctx, render_index(series_list, user_ptr))
+	http.respond_html(ctx, render_index(series_list, user_ptr, continue_items))
 }
 
 handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -358,10 +613,15 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	sync.mutex_lock(&app.mutex)
 	series, found, err := get_series(app.db, i64(id), context.temp_allocator)
 	hearted, heart_count, heart_err := get_series_heart_info(app.db, i64(id), user_id)
+	progress_items: []Chapter_Progress = nil
+	prog_err: Progress_Error = nil
+	if has_user && err == nil && found {
+		progress_items, prog_err = list_series_progress(app.db, user.id, i64(id), context.temp_allocator)
+	}
 	sync.mutex_unlock(&app.mutex)
 
-	if err != nil || heart_err != nil {
-		log.errorf("failed to load series %d: %v / %v", id, err, heart_err)
+	if err != nil || heart_err != nil || prog_err != nil {
+		log.errorf("failed to load series %d: %v / %v / %v", id, err, heart_err, prog_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
@@ -384,7 +644,7 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	user_ptr := &user if has_user else nil
-	http.respond_html(ctx, render_series(series, volume_tocs, user_ptr, hearted, heart_count))
+	http.respond_html(ctx, render_series(series, volume_tocs, user_ptr, hearted, heart_count, progress_items))
 }
 
 handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -440,6 +700,21 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
+	completed := false
+	if has_user {
+		sync.mutex_lock(&app.mutex)
+		if touch_err := touch_chapter_progress(app.db, user.id, vol.id, i64(chapter), chapters[chapter - 1].label); touch_err != nil {
+			log.errorf("failed to touch progress: %v", touch_err)
+		}
+		prog, has_prog, prog_err := get_chapter_progress(app.db, user.id, vol.id, i64(chapter), context.temp_allocator)
+		sync.mutex_unlock(&app.mutex)
+		if prog_err != nil {
+			log.errorf("failed to load chapter progress: %v", prog_err)
+		} else if has_prog {
+			completed = prog.completed
+		}
+	}
+
 	prev_href := ""
 	if chapter > 1 {
 		prev_href = format_chapter_href(vol.id, chapter - 1, chapters[chapter - 2].fragment, context.temp_allocator)
@@ -450,7 +725,7 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	user_ptr := &user if has_user else nil
-	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr)
+	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr, chapter, completed)
 	http.respond_html(ctx, page_html)
 }
 
@@ -837,6 +1112,249 @@ handle_series_heart_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	redirect_to(ctx, fmt.tprintf("/series/%d", id))
 }
 
+handle_history_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	user, ok := get_current_user(app, ctx)
+	if !ok {
+		redirect_to(ctx, "/login")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	items, err := list_reading_history(app.db, user.id, 100, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if err != nil {
+		log.errorf("failed to load reading history for user %d: %v", user.id, err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	http.respond_html(ctx, render_history(&user, items))
+}
+
+handle_progress_read_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	body, body_ok := http.body_parser_collect(ctx)
+
+	user, has_user := get_current_user(app, ctx)
+	if !has_user {
+		ctx.res.status = .Unauthorized
+		http.respond_plain(ctx, "Unauthorized")
+		return
+	}
+
+	if !body_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	form, form_ok := http.body_url_encoded(string(body))
+	if !form_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	volume_id, vol_ok := strconv.parse_i64_of_base(strings.trim_space(form["volume_id"]), 10)
+	chapter, ch_ok := strconv.parse_i64_of_base(strings.trim_space(form["chapter"]), 10)
+	paragraph_id := strings.trim_space(form["paragraph_id"])
+	completed_str := strings.trim_space(form["completed"])
+	completed := completed_str == "1" || strings.equal_fold(completed_str, "true")
+
+	if !vol_ok || !ch_ok || volume_id <= 0 || chapter <= 0 || !is_valid_paragraph_id(paragraph_id) {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	_, found, v_err := get_volume_detail(app.db, volume_id, context.temp_allocator)
+	save_err: Progress_Error = nil
+	if v_err == nil && found {
+		save_err = save_chapter_progress(app.db, user.id, volume_id, chapter, "", paragraph_id, completed)
+	}
+	sync.mutex_unlock(&app.mutex)
+
+	if v_err != nil || save_err != nil {
+		log.errorf("failed to save progress: %v / %v", v_err, save_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	if !found {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return
+	}
+
+	ctx.res.status = .No_Content
+	http.respond(ctx)
+}
+
+load_and_toggle_chapter :: proc(
+	app: ^App,
+	ctx: ^http.Ctx,
+) -> (
+	user: User,
+	vol: Volume_Detail,
+	chapters: []Chapter_Entry,
+	chapter_num: int,
+	progress: Chapter_Progress,
+	ok: bool,
+) {
+	volume_id, vol_ok := http.route_param_int(ctx, "volume_id")
+	chapter, ch_ok := http.route_param_int(ctx, "chapter")
+	if !vol_ok || !ch_ok || volume_id <= 0 || chapter <= 0 {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return {}, {}, nil, 0, {}, false
+	}
+
+	_, _ = http.body_parser_collect(ctx)
+
+	u, has_user := get_current_user(app, ctx)
+	if !has_user {
+		if is_datastar_request(ctx) {
+			ctx.res.status = .Unauthorized
+			http.respond_plain(ctx, "Unauthorized")
+		} else {
+			redirect_to(ctx, "/login")
+		}
+		return {}, {}, nil, 0, {}, false
+	}
+
+	sync.mutex_lock(&app.mutex)
+	v, found, v_err := get_volume_detail(app.db, i64(volume_id), context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if v_err != nil {
+		log.errorf("failed to load volume %d: %v", volume_id, v_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return {}, {}, nil, 0, {}, false
+	}
+	if !found {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return {}, {}, nil, 0, {}, false
+	}
+
+	book, open_err := epub.open(v.epub_path)
+	if open_err != nil {
+		log.errorf("failed to open epub %s: %v", v.epub_path, open_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return {}, {}, nil, 0, {}, false
+	}
+	defer epub.close(&book)
+
+	ch_list := flatten_book_chapters(&book, context.temp_allocator)
+	if chapter > len(ch_list) {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return {}, {}, nil, 0, {}, false
+	}
+
+	sync.mutex_lock(&app.mutex)
+	prog, tog_err := toggle_chapter_completed(app.db, u.id, v.id, i64(chapter), ch_list[chapter - 1].label, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if tog_err != nil {
+		log.errorf("failed to toggle chapter progress: %v", tog_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return {}, {}, nil, 0, {}, false
+	}
+
+	return u, v, ch_list, chapter, prog, true
+}
+
+handle_progress_toggle_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	user, vol, chapters, chapter, prog, ok := load_and_toggle_chapter(app, ctx)
+	if !ok {
+		return
+	}
+
+	if is_datastar_request(ctx) {
+		sync.mutex_lock(&app.mutex)
+		series_progress, list_err := list_series_progress(app.db, user.id, vol.series_id, context.temp_allocator)
+		sync.mutex_unlock(&app.mutex)
+
+		completed_count := 0
+		if list_err == nil {
+			for item in series_progress {
+				if item.volume_id == vol.id && item.completed && item.chapter >= 1 && int(item.chapter) <= len(chapters) {
+					completed_count += 1
+				}
+			}
+		} else if prog.completed {
+			completed_count = 1
+		}
+
+		ch_entry := chapters[chapter - 1]
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_toc_row(vol.id, chapter, ch_entry.label, ch_entry.fragment, prog, true, true))
+		sse_patch_elements(&sb, render_volume_progress_badge(vol.id, completed_count, len(chapters), true))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	redirect_to(ctx, fmt.tprintf("/series/%d", vol.series_id))
+}
+
+handle_read_toggle_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	_, vol, _, chapter, prog, ok := load_and_toggle_chapter(app, ctx)
+	if !ok {
+		return
+	}
+
+	if is_datastar_request(ctx) {
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_reader_complete_control(vol.id, chapter, prog.completed, true))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	redirect_to(ctx, fmt.tprintf("/read/%d/%d", vol.id, chapter))
+}
+
+handle_history_toggle_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	_, vol, chapters, chapter, prog, ok := load_and_toggle_chapter(app, ctx)
+	if !ok {
+		return
+	}
+
+	if is_datastar_request(ctx) {
+		ch_label := prog.chapter_label if len(prog.chapter_label) > 0 else chapters[chapter - 1].label
+		updated := prog.updated_at if prog.updated_at > 0 else time.to_unix_seconds(time.now())
+		entry := History_Entry{
+			series_id     = vol.series_id,
+			series_name   = vol.series_name,
+			volume_id     = vol.id,
+			volume_name   = vol.name,
+			volume_cover  = vol.cover_path,
+			chapter       = i64(chapter),
+			chapter_label = ch_label,
+			paragraph_id  = prog.paragraph_id,
+			completed     = prog.completed,
+			updated_at    = updated,
+		}
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_history_row(entry))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	redirect_to(ctx, "/history")
+}
+
 handle_admin_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	app := (^App)(user_data)
 	user, ok := get_current_user(app, ctx)
@@ -1022,6 +1540,11 @@ main :: proc() {
 	http.route_get(&r, "/series/:id", http.handler(&app, handle_series))
 	http.route_post(&r, "/series/:id/heart", http.body_parser, http.handler(&app, handle_series_heart_post))
 	http.route_get(&r, "/read/:volume_id/:chapter", http.handler(&app, handle_read))
+	http.route_post(&r, "/read/:volume_id/:chapter/toggle", http.body_parser, http.handler(&app, handle_read_toggle_post))
+	http.route_get(&r, "/history", http.handler(&app, handle_history_get))
+	http.route_post(&r, "/history/:volume_id/:chapter/toggle", http.body_parser, http.handler(&app, handle_history_toggle_post))
+	http.route_post(&r, "/progress/read", http.body_parser, http.handler(&app, handle_progress_read_post))
+	http.route_post(&r, "/progress/:volume_id/:chapter/toggle", http.body_parser, http.handler(&app, handle_progress_toggle_post))
 	http.route_get(&r, "/epub/:volume_id/*", http.handler(&app, handle_epub_asset))
 	http.route_get(&r, "/login", http.handler(&app, handle_login_get))
 	http.route_post(&r, "/login", http.body_parser, http.handler(&app, handle_login_post))
