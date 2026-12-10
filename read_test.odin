@@ -208,5 +208,9 @@ test_render_read_with_toc :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(html, `<span class="reader-toc-group">Part I</span>`))
 	testing.expect(t, strings.contains(html, `id="reader-toc-link-1" class="reader-toc-link completed" href="/read/5/1"`))
 	testing.expect(t, strings.contains(html, `id="reader-toc-link-2" class="reader-toc-link current" href="/read/5/2" aria-current="page"`))
+	testing.expect(t, strings.contains(html, `id="reader-toc-toggle"`))
+	testing.expect(t, strings.contains(html, `id="reader-toc-close"`))
+	testing.expect(t, strings.contains(html, `id="reader-toc-backdrop"`))
+	testing.expect(t, strings.contains(html, `id="reader-toc-fab"`))
 	testing.expect(t, strings.contains(html, `id="reader-toc-link-3" class="reader-toc-link in-progress" href="/read/5/3#para-7"`))
 }

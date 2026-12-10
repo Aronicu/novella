@@ -703,7 +703,7 @@ render_reader_toc :: proc(
 		}
 		strings.write_string(&sb, "</ul>")
 	}
-	strings.write_string(&sb, `</nav></details></aside>`)
+	strings.write_string(&sb, `</nav></details><button type="button" id="reader-toc-close" class="reader-toc-close" aria-label="Close Table of Contents">&times;</button></aside><div id="reader-toc-backdrop" class="reader-toc-backdrop" hidden></div><button type="button" id="reader-toc-fab" class="reader-toc-fab" aria-controls="reader-toc" aria-expanded="false" aria-label="Open Table of Contents" hidden><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg></button>`)
 	return strings.to_string(sb)
 }
 
@@ -736,6 +736,10 @@ render_read :: proc(
 	completed_str := "true" if completed else "false"
 	complete_html := render_reader_complete_control(vol.id, chapter_num, completed, logged_in)
 	toc_html := render_reader_toc(vol.id, chapter_num, toc, chapters, progress_items, logged_in)
+	toc_toggle_html := `<span class="reader-toc-spacer"></span>`
+	if len(toc_html) > 0 {
+		toc_toggle_html = `<button type="button" id="reader-toc-toggle" class="reader-toc-toggle" aria-controls="reader-toc" aria-expanded="false">Chapters</button>`
+	}
 	return fmt.tprintf(
 		READ_PAGE_TEMPLATE,
 		escaped_chapter,
@@ -751,6 +755,7 @@ render_read :: proc(
 		escaped_volume,
 		escaped_chapter,
 		prev_html,
+		toc_toggle_html,
 		next_html,
 		content_html,
 		complete_html,

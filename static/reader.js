@@ -9,6 +9,13 @@
 	const tocDetails = tocBox ? tocBox.querySelector('details') : null;
 	const tocNav = tocBox ? tocBox.querySelector('.reader-toc-nav') : null;
 	const tocCurrent = tocNav ? tocNav.querySelector('.reader-toc-link.current') : null;
+	const tocToggle = document.getElementById('reader-toc-toggle');
+	const tocFab = document.getElementById('reader-toc-fab');
+	const tocClose = document.getElementById('reader-toc-close');
+	const tocBackdrop = document.getElementById('reader-toc-backdrop');
+	const readerHeader = document.getElementById('reader-header');
+	const desktopMq = window.matchMedia('(min-width: 1280px)');
+	let headerOutOfView = false;
 
 	function scrollCurrentTocIntoView() {
 		if (!tocDetails || !tocDetails.open || !tocNav || !tocCurrent) {
@@ -21,20 +28,114 @@
 		}
 	}
 
+	function syncFabVisibility() {
+		if (!tocFab) {
+			return;
+		}
+		const isDrawerOpen = document.body.classList.contains('reader-toc-drawer-open');
+		tocFab.hidden = desktopMq.matches || !headerOutOfView || isDrawerOpen;
+	}
+
+	function setDrawerExpanded(expanded) {
+		const val = expanded ? 'true' : 'false';
+		if (tocToggle) {
+			tocToggle.setAttribute('aria-expanded', val);
+		}
+		if (tocFab) {
+			tocFab.setAttribute('aria-expanded', val);
+		}
+	}
+
+	function openTocDrawer() {
+		if (!tocBox || desktopMq.matches) {
+			return;
+		}
+		if (tocDetails && !tocDetails.open) {
+			tocDetails.open = true;
+		}
+		document.body.classList.add('reader-toc-drawer-open');
+		if (tocBackdrop) {
+			tocBackdrop.hidden = false;
+		}
+		setDrawerExpanded(true);
+		syncFabVisibility();
+		requestAnimationFrame(scrollCurrentTocIntoView);
+	}
+
+	function closeTocDrawer() {
+		document.body.classList.remove('reader-toc-drawer-open');
+		if (tocBackdrop) {
+			tocBackdrop.hidden = true;
+		}
+		setDrawerExpanded(false);
+		syncFabVisibility();
+	}
+
 	if (tocDetails) {
 		try {
-			if (localStorage.getItem('novella-reader-toc-open') === '0') {
+			if (desktopMq.matches && localStorage.getItem('novella-reader-toc-open') === '0') {
 				tocDetails.open = false;
 			}
 		} catch (e) {}
 		tocDetails.addEventListener('toggle', function () {
-			try {
-				localStorage.setItem('novella-reader-toc-open', tocDetails.open ? '1' : '0');
-			} catch (e) {}
+			if (desktopMq.matches) {
+				try {
+					localStorage.setItem('novella-reader-toc-open', tocDetails.open ? '1' : '0');
+				} catch (e) {}
+			}
 			scrollCurrentTocIntoView();
 		});
 	}
 	scrollCurrentTocIntoView();
+
+	if (tocToggle) {
+		tocToggle.addEventListener('click', openTocDrawer);
+	}
+	if (tocFab) {
+		tocFab.addEventListener('click', openTocDrawer);
+	}
+	if (tocClose) {
+		tocClose.addEventListener('click', closeTocDrawer);
+	}
+	if (tocBackdrop) {
+		tocBackdrop.addEventListener('click', closeTocDrawer);
+	}
+	if (tocNav) {
+		tocNav.addEventListener('click', function (ev) {
+			if (!desktopMq.matches && ev.target.closest('a.reader-toc-link')) {
+				closeTocDrawer();
+			}
+		});
+	}
+	document.addEventListener('keydown', function (ev) {
+		if (ev.key === 'Escape' && document.body.classList.contains('reader-toc-drawer-open')) {
+			closeTocDrawer();
+		}
+	});
+	if (desktopMq.addEventListener) {
+		desktopMq.addEventListener('change', function (ev) {
+			if (ev.matches) {
+				closeTocDrawer();
+				try {
+					if (tocDetails) {
+						tocDetails.open = localStorage.getItem('novella-reader-toc-open') !== '0';
+					}
+				} catch (e) {}
+			} else if (tocDetails) {
+				tocDetails.open = true;
+			}
+			syncFabVisibility();
+		});
+	}
+	if (readerHeader && tocFab && 'IntersectionObserver' in window) {
+		const observer = new IntersectionObserver(function (entries) {
+			if (entries.length > 0) {
+				headerOutOfView = !entries[0].isIntersecting;
+				syncFabVisibility();
+			}
+		}, { threshold: 0 });
+		observer.observe(readerHeader);
+	}
 
 	const main = document.getElementById('reader-page');
 	if (!main || main.dataset.loggedIn !== 'true') {
