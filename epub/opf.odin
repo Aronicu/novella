@@ -438,7 +438,7 @@ parse_opf_manifest :: proc(book: ^Book, doc: ^xml.Document, manifest_id: xml.Ele
 
 		// Verify file presence in archive (skip remote URLs).
 		if !strings.contains(path, "://") {
-			if _, _, found, _ := archive.find(&book.archive, path); !found {
+			if _, find_err := archive.find(&book.archive, path); find_err != nil {
 				add_warning(warnings, .Missing_Manifest_File, "Manifest item '%s' references missing archive file '%s'", id, path, allocator = book.allocator)
 			}
 		}

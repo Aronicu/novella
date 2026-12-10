@@ -189,27 +189,27 @@ read_resource :: proc(book: ^Book, archive_path: string, allocator := context.al
 // Stream any resource inside the EPUB archive directly to an `io.Writer`.
 read_resource_to_writer :: proc(book: ^Book, archive_path: string, w: io.Writer) -> Error {
 	norm := normalize_archive_path(archive_path, context.temp_allocator)
-	_, handle, found, find_err := archive.find(&book.archive, norm)
+	fi, find_err := archive.find(&book.archive, norm)
 	if find_err != nil {
+		if find_err == archive.General_Error.Not_Found {
+			return Epub_Error.Resource_Not_Found
+		}
 		return find_err
 	}
-	if !found {
-		return Epub_Error.Resource_Not_Found
-	}
-	return archive.extract(&book.archive, handle, w)
+	return archive.extract(&book.archive, fi.handle, w)
 }
 
 // Open an `io.Reader` for streaming an archive resource. Close it with `close_resource(r)`.
 open_resource :: proc(book: ^Book, archive_path: string) -> (r: io.Reader, err: Error) {
 	norm := normalize_archive_path(archive_path, context.temp_allocator)
-	_, handle, found, find_err := archive.find(&book.archive, norm)
+	fi, find_err := archive.find(&book.archive, norm)
 	if find_err != nil {
+		if find_err == archive.General_Error.Not_Found {
+			return {}, Epub_Error.Resource_Not_Found
+		}
 		return {}, find_err
 	}
-	if !found {
-		return {}, Epub_Error.Resource_Not_Found
-	}
-	reader, a_err := archive.open_member(&book.archive, handle)
+	reader, a_err := archive.open_member(&book.archive, fi.handle)
 	if a_err != nil {
 		return {}, a_err
 	}

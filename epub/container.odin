@@ -35,8 +35,8 @@ check_mimetype :: proc(book: ^Book, warnings: ^[dynamic]Warning) {
 		first_path = fi.path
 	}
 
-	fi, handle, found, find_err := archive.find(&book.archive, MIMETYPE_PATH)
-	if find_err != nil || !found {
+	fi, find_err := archive.find(&book.archive, MIMETYPE_PATH)
+	if find_err != nil {
 		add_warning(warnings, .Missing_Mimetype, "Archive is missing required 'mimetype' entry", allocator = book.allocator)
 		return
 	}
@@ -51,7 +51,7 @@ check_mimetype :: proc(book: ^Book, warnings: ^[dynamic]Warning) {
 
 	buf: [dynamic]u8
 	buf.allocator = context.temp_allocator
-	if err := archive.extract(&book.archive, handle, &buf); err != nil {
+	if err := archive.extract(&book.archive, fi.handle, &buf); err != nil {
 		add_warning(warnings, .Invalid_Mimetype, "Failed to read 'mimetype' entry: %v", err, allocator = book.allocator)
 		return
 	}
@@ -207,16 +207,16 @@ parse_encryption :: proc(book: ^Book, warnings: ^[dynamic]Warning) {
 
 // Read an archive entry into a slice allocated with `allocator`.
 read_archive_entry :: proc(a: ^archive.Archive, archive_path: string, allocator := context.allocator) -> (data: []u8, err: Error) {
-	_, handle, found, find_err := archive.find(a, archive_path)
+	fi, find_err := archive.find(a, archive_path)
 	if find_err != nil {
+		if find_err == archive.General_Error.Not_Found {
+			return nil, Epub_Error.Resource_Not_Found
+		}
 		return nil, find_err
-	}
-	if !found {
-		return nil, Epub_Error.Resource_Not_Found
 	}
 
 	buf := make([dynamic]u8, allocator)
-	if extract_err := archive.extract(a, handle, &buf); extract_err != nil {
+	if extract_err := archive.extract(a, fi.handle, &buf); extract_err != nil {
 		delete(buf)
 		return nil, extract_err
 	}
