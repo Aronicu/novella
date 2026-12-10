@@ -1,5 +1,6 @@
 package main
 
+import "core:net"
 import "core:fmt"
 import "core:log"
 import "core:strconv"
@@ -1572,8 +1573,9 @@ main :: proc() {
 		http.respond_dir(ctx, "static", http.route_suffix(ctx))
 	})
 
-	fmt.println("Listening on http://127.0.0.1:3000")
+	fmt.println("Listening on http://0.0.0.0:3000")
 	s := http.server_make({
+		address = net.IP4_Any,
 		handlers = {http.logged, http.router(&r)},
 		port     = 3000,
 	})
