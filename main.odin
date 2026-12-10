@@ -525,6 +525,11 @@ is_datastar_request :: proc(ctx: ^http.Ctx) -> bool {
 	return ok && strings.equal_fold(val, "true")
 }
 
+respond_html_no_store :: proc(ctx: ^http.Ctx, html: string) {
+	_ = http.set_header(ctx, .Cache_Control, "no-store")
+	http.respond_html(ctx, html)
+}
+
 respond_sse :: proc(ctx: ^http.Ctx, payload: string) {
 	_ = http.set_header(ctx, .Content_Type, "text/event-stream; charset=utf-8")
 	_ = http.set_header(ctx, .Cache_Control, "no-cache")
@@ -595,7 +600,7 @@ handle_index :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	user_ptr := &user if has_user else nil
-	http.respond_html(ctx, render_index(series_list, user_ptr, continue_items))
+	respond_html_no_store(ctx, render_index(series_list, user_ptr, continue_items))
 }
 
 handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -644,7 +649,7 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	user_ptr := &user if has_user else nil
-	http.respond_html(ctx, render_series(series, volume_tocs, user_ptr, hearted, heart_count, progress_items))
+	respond_html_no_store(ctx, render_series(series, volume_tocs, user_ptr, hearted, heart_count, progress_items))
 }
 
 handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -733,7 +738,7 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	user_ptr := &user if has_user else nil
 	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr, chapter, completed, book.toc, chapters, progress_items)
-	http.respond_html(ctx, page_html)
+	respond_html_no_store(ctx, page_html)
 }
 
 handle_login_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -742,7 +747,7 @@ handle_login_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		redirect_to(ctx, "/profile")
 		return
 	}
-	http.respond_html(ctx, render_login("", ""))
+	respond_html_no_store(ctx, render_login("", ""))
 }
 
 handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -750,14 +755,14 @@ handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	body, body_ok := http.body_parser_collect(ctx)
 	if !body_ok {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_login("", "Invalid request body."))
+		respond_html_no_store(ctx, render_login("", "Invalid request body."))
 		return
 	}
 
 	form, form_ok := http.body_url_encoded(string(body))
 	if !form_ok {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_login("", "Invalid form submission."))
+		respond_html_no_store(ctx, render_login("", "Invalid form submission."))
 		return
 	}
 
@@ -766,7 +771,7 @@ handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	if len(identifier) == 0 || len(password) == 0 {
 		ctx.res.status = .Unauthorized
-		http.respond_html(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
+		respond_html_no_store(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
 		return
 	}
 
@@ -783,7 +788,7 @@ handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	if !found || !verify_password(password, user.password_hash) {
 		ctx.res.status = .Unauthorized
-		http.respond_html(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
+		respond_html_no_store(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
 		return
 	}
 
@@ -808,7 +813,7 @@ handle_signup_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		redirect_to(ctx, "/profile")
 		return
 	}
-	http.respond_html(ctx, render_signup("", "", ""))
+	respond_html_no_store(ctx, render_signup("", "", ""))
 }
 
 handle_signup_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -816,14 +821,14 @@ handle_signup_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	body, body_ok := http.body_parser_collect(ctx)
 	if !body_ok {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_signup("", "", "Invalid request body."))
+		respond_html_no_store(ctx, render_signup("", "", "Invalid request body."))
 		return
 	}
 
 	form, form_ok := http.body_url_encoded(string(body))
 	if !form_ok {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_signup("", "", "Invalid form submission."))
+		respond_html_no_store(ctx, render_signup("", "", "Invalid form submission."))
 		return
 	}
 
@@ -833,17 +838,17 @@ handle_signup_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	if !validate_email(email) {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_signup(email, username, auth_failure_message(.Invalid_Email)))
+		respond_html_no_store(ctx, render_signup(email, username, auth_failure_message(.Invalid_Email)))
 		return
 	}
 	if !validate_username(username) {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_signup(email, username, auth_failure_message(.Invalid_Username)))
+		respond_html_no_store(ctx, render_signup(email, username, auth_failure_message(.Invalid_Username)))
 		return
 	}
 	if !validate_password(password) {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_signup(email, username, auth_failure_message(.Invalid_Password)))
+		respond_html_no_store(ctx, render_signup(email, username, auth_failure_message(.Invalid_Password)))
 		return
 	}
 
@@ -867,7 +872,7 @@ handle_signup_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	if create_err != nil {
 		if failure, is_failure := create_err.(Auth_Failure); is_failure {
 			ctx.res.status = .Bad_Request
-			http.respond_html(ctx, render_signup(email, username, auth_failure_message(failure)))
+			respond_html_no_store(ctx, render_signup(email, username, auth_failure_message(failure)))
 			return
 		}
 		log.errorf("create user failed: %v", create_err)
@@ -923,7 +928,7 @@ handle_profile_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	http.respond_html(ctx, render_profile(user, hearted_series, "", false, "", false))
+	respond_html_no_store(ctx, render_profile(user, hearted_series, "", false, "", false))
 }
 
 handle_profile_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -972,7 +977,7 @@ handle_profile_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	if upd_err != nil {
 		if failure, is_failure := upd_err.(Auth_Failure); is_failure {
 			ctx.res.status = .Bad_Request
-			http.respond_html(ctx, render_profile(updated_user, hearted_series, auth_failure_message(failure), true, "", false, new_username, new_email))
+			respond_html_no_store(ctx, render_profile(updated_user, hearted_series, auth_failure_message(failure), true, "", false, new_username, new_email))
 			return
 		}
 		log.errorf("profile update failed: %v", upd_err)
@@ -981,7 +986,7 @@ handle_profile_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	http.respond_html(ctx, render_profile(updated_user, hearted_series, "Profile updated.", false, "", false))
+	respond_html_no_store(ctx, render_profile(updated_user, hearted_series, "Profile updated.", false, "", false))
 }
 
 handle_profile_password_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -1029,17 +1034,17 @@ handle_profile_password_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	if !verify_password(current_password, full_user.password_hash) {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, "Current password is incorrect.", true))
+		respond_html_no_store(ctx, render_profile(full_user, hearted_series, "", false, "Current password is incorrect.", true))
 		return
 	}
 	if !validate_password(new_password) {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, auth_failure_message(.Invalid_Password), true))
+		respond_html_no_store(ctx, render_profile(full_user, hearted_series, "", false, auth_failure_message(.Invalid_Password), true))
 		return
 	}
 	if new_password != confirm_password {
 		ctx.res.status = .Bad_Request
-		http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, auth_failure_message(.Password_Mismatch), true))
+		respond_html_no_store(ctx, render_profile(full_user, hearted_series, "", false, auth_failure_message(.Password_Mismatch), true))
 		return
 	}
 
@@ -1062,7 +1067,7 @@ handle_profile_password_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, "Password updated.", false))
+	respond_html_no_store(ctx, render_profile(full_user, hearted_series, "", false, "Password updated.", false))
 }
 
 handle_series_heart_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -1138,7 +1143,7 @@ handle_history_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	http.respond_html(ctx, render_history(&user, items))
+	respond_html_no_store(ctx, render_history(&user, items))
 }
 
 handle_progress_read_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -1386,7 +1391,7 @@ handle_admin_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	http.respond_html(ctx, render_admin(&user, stats))
+	respond_html_no_store(ctx, render_admin(&user, stats))
 }
 
 handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -1435,7 +1440,7 @@ handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	http.respond_html(ctx, render_admin(&user, stats, msg, is_err))
+	respond_html_no_store(ctx, render_admin(&user, stats, msg, is_err))
 }
 
 handle_epub_asset :: proc(user_data: rawptr, ctx: ^http.Ctx) {

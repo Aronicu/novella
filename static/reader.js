@@ -1,4 +1,10 @@
 (function () {
+	window.addEventListener('pageshow', function (event) {
+		if (event.persisted) {
+			window.location.reload();
+		}
+	});
+
 	const tocBox = document.getElementById('reader-toc');
 	const tocDetails = tocBox ? tocBox.querySelector('details') : null;
 	const tocNav = tocBox ? tocBox.querySelector('.reader-toc-nav') : null;
@@ -144,6 +150,24 @@
 		}
 	});
 
+	function flushProgress(useBeacon) {
+		if (debounceTimer !== null) {
+			clearTimeout(debounceTimer);
+			debounceTimer = null;
+		}
+		const paraId = getCurrentParagraphId();
+		if (paraId) {
+			try {
+				history.replaceState(null, '', '#' + paraId);
+			} catch (e) {}
+		}
+		if (!isCompleted && !manualUnchecked && isNearBottom()) {
+			isCompleted = true;
+			syncReaderCompleteUi(true);
+		}
+		sendProgress(paraId, isCompleted, useBeacon);
+	}
+
 	window.addEventListener('scroll', function () {
 		if (!ready) {
 			return;
@@ -153,28 +177,19 @@
 			clearTimeout(debounceTimer);
 		}
 		debounceTimer = setTimeout(function () {
-			debounceTimer = null;
-			const paraId = getCurrentParagraphId();
-			if (paraId) {
-				history.replaceState(null, '', '#' + paraId);
-			}
-			if (!isCompleted && !manualUnchecked && isNearBottom()) {
-				isCompleted = true;
-				syncReaderCompleteUi(true);
-			}
-			sendProgress(paraId, isCompleted, false);
-		}, 500);
+			flushProgress(false);
+		}, 250);
 	}, { passive: true });
 
 	document.addEventListener('visibilitychange', function () {
 		if (document.visibilityState === 'hidden' && hasUserScrolled) {
-			sendProgress(getCurrentParagraphId(), isCompleted, true);
+			flushProgress(true);
 		}
 	});
 
 	window.addEventListener('pagehide', function () {
 		if (hasUserScrolled) {
-			sendProgress(getCurrentParagraphId(), isCompleted, true);
+			flushProgress(true);
 		}
 	});
 })();

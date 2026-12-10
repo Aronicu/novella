@@ -147,6 +147,7 @@ test_progress_rendering :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(series_html, `1 / 2`))
 	testing.expect(t, strings.contains(series_html, `id="series-continue"`))
 	testing.expect(t, strings.contains(series_html, `Continue: Ch 2`))
+	testing.expect(t, strings.contains(series_html, `pageshow`))
 
 	guest_series_html := render_series(s, tocs[:], nil, false, 0)
 	testing.expect(t, !strings.contains(guest_series_html, `chapter-check-btn`))
@@ -177,9 +178,11 @@ test_progress_rendering :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(idx_html, `id="continue-reading"`))
 	testing.expect(t, strings.contains(idx_html, `href="/read/28/4#para-9"`))
 	testing.expect(t, strings.contains(idx_html, `href="/history"`))
+	testing.expect(t, strings.contains(idx_html, `pageshow`))
 
 	hist_html := render_history(&u, cont_items[:])
 	testing.expect(t, strings.contains(hist_html, `id="history-row-28-4"`))
 	testing.expect(t, strings.contains(hist_html, `action="/history/28/4/toggle"`))
 	testing.expect(t, strings.contains(hist_html, `href="/read/28/4#para-9"`))
+	testing.expect(t, strings.contains(hist_html, `pageshow`))
 }
