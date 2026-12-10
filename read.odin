@@ -565,7 +565,7 @@ load_chapter_content :: proc(book: ^epub.Book, volume_id: i64, chapters: []Chapt
 	return strings.to_string(sb), nil
 }
 
-render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: string, prev_href: string, next_href: string) -> string {
+render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: string, prev_href: string, next_href: string, user: ^User = nil) -> string {
 	prev_html := `<span class="reader-prev"></span>`
 	if len(prev_href) > 0 {
 		prev_html = fmt.tprintf(`<a class="reader-prev" href="%s">&lt;Prev</a>`, escape_html(prev_href))
@@ -581,6 +581,7 @@ render_read :: proc(vol: Volume_Detail, chapter_label: string, content_html: str
 		READ_PAGE_TEMPLATE,
 		escaped_chapter,
 		escaped_volume,
+		render_site_header(user),
 		vol.series_id,
 		escaped_series,
 		escaped_volume,

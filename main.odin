@@ -13,10 +13,16 @@ INDEX_TEMPLATE :: #load("views/index.html", string)
 SERIES_TEMPLATE :: #load("views/components/series.html", string)
 SERIES_PAGE_TEMPLATE :: #load("views/series.html", string)
 VOLUME_TEMPLATE :: #load("views/components/volume.html", string)
+LOGIN_TEMPLATE :: #load("views/login.html", string)
+SIGNUP_TEMPLATE :: #load("views/signup.html", string)
+PROFILE_TEMPLATE :: #load("views/profile.html", string)
+ADMIN_TEMPLATE :: #load("views/admin.html", string)
 
 App :: struct {
-	db:    ^sqlite3.Sqlite3,
-	mutex: sync.Mutex,
+	db:          ^sqlite3.Sqlite3,
+	mutex:       sync.Mutex,
+	library_dir: string,
+	covers_dir:  string,
 }
 
 cover_url :: proc(cover_path: string) -> string {
@@ -76,18 +82,73 @@ write_toc_html :: proc(sb: ^strings.Builder, volume_id: i64, entries: []epub.Toc
 	strings.write_string(sb, "</ul>")
 }
 
-render_index :: proc(series_list: []Series) -> string {
+render_site_header :: proc(user: ^User) -> string {
+	nav := strings.builder_make(context.temp_allocator)
+	strings.write_string(&nav, `<header class="site-header"><a href="/">Novella</a><nav class="site-nav">`)
+	if user != nil {
+		if user.is_admin {
+			strings.write_string(&nav, `<a href="/admin">Admin</a>`)
+		}
+		fmt.sbprintf(&nav, `<a href="/profile">@%s</a>`, escape_html(user.username))
+		strings.write_string(&nav, `<form method="post" action="/logout" class="nav-logout-form"><button type="submit" class="nav-btn">Log Out</button></form>`)
+	} else {
+		strings.write_string(&nav, `<a href="/login">Log In</a><a class="nav-primary" href="/signup">Sign Up</a>`)
+	}
+	strings.write_string(&nav, `</nav></header>`)
+	return strings.to_string(nav)
+}
+
+render_alert :: proc(kind: string, message: string) -> string {
+	if len(message) == 0 {
+		return ""
+	}
+	return fmt.tprintf(`<div class="alert alert-%s">%s</div>`, kind, escape_html(message))
+}
+
+render_heart_control :: proc(series_id: i64, hearted: bool, heart_count: i64, logged_in: bool) -> string {
+	if logged_in {
+		cls := " hearted" if hearted else ""
+		pressed := "true" if hearted else "false"
+		icon := "&#9829;" if hearted else "&#9825;"
+		label := "Hearted" if hearted else "Heart"
+		return fmt.tprintf(
+			`<form id="heart-control" method="post" action="/series/%d/heart" data-on:submit__prevent="@post('/series/%d/heart')"><button type="submit" class="heart-btn%s" aria-pressed="%s"><span class="heart-icon">%s</span><span>%s</span><span class="heart-count">%d</span></button></form>`,
+			series_id,
+			series_id,
+			cls,
+			pressed,
+			icon,
+			label,
+			heart_count,
+		)
+	}
+	return fmt.tprintf(
+		`<div id="heart-control"><a class="heart-btn" href="/login"><span class="heart-icon">&#9825;</span><span>Heart</span><span class="heart-count">%d</span></a></div>`,
+		heart_count,
+	)
+}
+
+render_series_cards :: proc(series_list: []Series) -> string {
 	cards := strings.builder_make(context.temp_allocator)
 	for s in series_list {
 		cover := cover_url(s.cover_path)
 		escaped_name := escape_html(s.name)
 		escaped_author := escape_html(s.author)
-		fmt.sbprintf(&cards, SERIES_TEMPLATE, s.id, s.id, cover, escaped_name, escaped_name, escaped_author, s.volume_count)
+		heart_badge := ""
+		if s.heart_count > 0 || s.hearted {
+			cls := " hearted" if s.hearted else ""
+			heart_badge = fmt.tprintf(`<span class="series-heart-badge%s">&#9829; %d</span>`, cls, s.heart_count)
+		}
+		fmt.sbprintf(&cards, SERIES_TEMPLATE, s.id, s.id, cover, escaped_name, escaped_name, escaped_author, s.volume_count, heart_badge)
 	}
-	return fmt.tprintf(INDEX_TEMPLATE, strings.to_string(cards))
+	return strings.to_string(cards)
 }
 
-render_series :: proc(s: Series, volume_tocs: [][]epub.Toc_Entry) -> string {
+render_index :: proc(series_list: []Series, user: ^User = nil) -> string {
+	return fmt.tprintf(INDEX_TEMPLATE, render_site_header(user), render_series_cards(series_list))
+}
+
+render_series :: proc(s: Series, volume_tocs: [][]epub.Toc_Entry, user: ^User = nil, hearted := false, heart_count: i64 = 0) -> string {
 	volumes_html := strings.builder_make(context.temp_allocator)
 	for v, i in s.volumes {
 		toc_html := strings.builder_make(context.temp_allocator)
@@ -95,19 +156,176 @@ render_series :: proc(s: Series, volume_tocs: [][]epub.Toc_Entry) -> string {
 			chapter_counter := 0
 			write_toc_html(&toc_html, v.id, volume_tocs[i], &chapter_counter)
 		}
-		fmt.sbprintf(&volumes_html, VOLUME_TEMPLATE, v.id, escape_html(v.name), strings.to_string(toc_html))
+		escaped_vol_name := escape_html(v.name)
+		cover_html := ""
+		vol_cover := cover_url(v.cover_path)
+		if len(vol_cover) > 0 {
+			cover_html = fmt.tprintf(`<img class="volume-cover" src="%s" alt="%s" loading="lazy">`, escape_html(vol_cover), escaped_vol_name)
+		}
+		fmt.sbprintf(&volumes_html, VOLUME_TEMPLATE, v.id, escaped_vol_name, cover_html, strings.to_string(toc_html))
 	}
 	escaped_name := escape_html(s.name)
 	escaped_author := escape_html(s.author)
 	cover := cover_url(s.cover_path)
-	return fmt.tprintf(SERIES_PAGE_TEMPLATE, escaped_name, cover, escaped_name, escaped_name, escaped_author, strings.to_string(volumes_html))
+	heart_html := render_heart_control(s.id, hearted, heart_count, user != nil)
+	return fmt.tprintf(
+		SERIES_PAGE_TEMPLATE,
+		escaped_name,
+		render_site_header(user),
+		cover,
+		escaped_name,
+		escaped_name,
+		escaped_author,
+		heart_html,
+		strings.to_string(volumes_html),
+	)
+}
+
+render_login :: proc(identifier: string, error_msg: string, user: ^User = nil) -> string {
+	return fmt.tprintf(
+		LOGIN_TEMPLATE,
+		render_site_header(user),
+		render_alert("error", error_msg),
+		escape_html(identifier),
+	)
+}
+
+render_signup :: proc(email: string, username: string, error_msg: string, user: ^User = nil) -> string {
+	return fmt.tprintf(
+		SIGNUP_TEMPLATE,
+		render_site_header(user),
+		render_alert("error", error_msg),
+		escape_html(email),
+		escape_html(username),
+	)
+}
+
+render_profile :: proc(
+	user: User,
+	hearted_series: []Series,
+	profile_msg: string,
+	profile_is_err: bool,
+	pw_msg: string,
+	pw_is_err: bool,
+	edit_username: string = "",
+	edit_email: string = "",
+) -> string {
+	u := user
+	role_badge := `<span class="role-badge">Member</span>`
+	if user.is_admin {
+		role_badge = `<span class="role-badge role-badge-admin">Admin</span>`
+	}
+
+	profile_kind := "error" if profile_is_err else "success"
+	pw_kind := "error" if pw_is_err else "success"
+
+	form_username := edit_username if len(edit_username) > 0 else user.username
+	form_email := edit_email if len(edit_email) > 0 else user.email
+
+	hearts_html := `<p class="empty-state">You have not hearted any series yet.</p>`
+	if len(hearted_series) > 0 {
+		hearts_html = fmt.tprintf(`<section id="series-list">%s</section>`, render_series_cards(hearted_series))
+	}
+
+	return fmt.tprintf(
+		PROFILE_TEMPLATE,
+		render_site_header(&u),
+		escape_html(user.username),
+		role_badge,
+		escape_html(user.email),
+		render_alert(profile_kind, profile_msg),
+		escape_html(form_username),
+		escape_html(form_email),
+		render_alert(pw_kind, pw_msg),
+		hearts_html,
+	)
+}
+
+render_admin_scan_panel :: proc(stats: Admin_Stats, status_msg: string, is_err: bool) -> string {
+	kind := "error" if is_err else "success"
+	return fmt.tprintf(
+		`<section id="admin-scan-panel"><div class="stats-grid"><div class="stat-card"><span class="stat-value">%d</span><span class="stat-label">Series</span></div><div class="stat-card"><span class="stat-value">%d</span><span class="stat-label">Volumes</span></div><div class="stat-card"><span class="stat-value">%d</span><span class="stat-label">Users</span></div></div><div class="panel-card"><h2>Library</h2>%s<form method="post" action="/admin/scan" data-on:submit__prevent="@post('/admin/scan')"><button type="submit" class="btn btn-primary">Force Scan Library</button></form></div></section>`,
+		stats.series_count,
+		stats.volume_count,
+		stats.user_count,
+		render_alert(kind, status_msg),
+	)
+}
+
+render_admin :: proc(user: ^User, stats: Admin_Stats, status_msg: string = "", is_err: bool = false) -> string {
+	return fmt.tprintf(
+		ADMIN_TEMPLATE,
+		render_site_header(user),
+		render_admin_scan_panel(stats, status_msg, is_err),
+	)
+}
+
+redirect_to :: proc(ctx: ^http.Ctx, location: string) {
+	ctx.res.status = .See_Other
+	_ = http.set_header(ctx, .Location, location)
+	http.respond(ctx)
+}
+
+is_datastar_request :: proc(ctx: ^http.Ctx) -> bool {
+	val, ok := http.get_header(ctx, "Datastar-Request")
+	return ok && strings.equal_fold(val, "true")
+}
+
+respond_sse :: proc(ctx: ^http.Ctx, payload: string) {
+	_ = http.set_header(ctx, .Content_Type, "text/event-stream; charset=utf-8")
+	_ = http.set_header(ctx, .Cache_Control, "no-cache")
+	http.respond_bytes(ctx, transmute([]byte)payload)
+}
+
+set_session_cookie :: proc(ctx: ^http.Ctx, raw_token: string) {
+	_ = http.set_cookie(ctx, http.Cookie{
+		name         = SESSION_COOKIE_NAME,
+		value        = raw_token,
+		path         = "/",
+		max_age_secs = SESSION_MAX_AGE_SECS,
+		same_site    = .Lax,
+		http_only    = true,
+	})
+}
+
+clear_session_cookie :: proc(ctx: ^http.Ctx) {
+	_ = http.set_cookie(ctx, http.Cookie{
+		name         = SESSION_COOKIE_NAME,
+		value        = "",
+		path         = "/",
+		max_age_secs = 0,
+		same_site    = .Lax,
+		http_only    = true,
+	})
+}
+
+get_current_user :: proc(app: ^App, ctx: ^http.Ctx) -> (user: User, ok: bool) {
+	token, has_cookie := http.get_cookie(ctx, SESSION_COOKIE_NAME)
+	if !has_cookie || len(token) == 0 {
+		return {}, false
+	}
+
+	sync.mutex_lock(&app.mutex)
+	u, found, err := get_user_by_session_token(app.db, token, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if err != nil {
+		log.errorf("failed to lookup session: %v", err)
+		return {}, false
+	}
+	if !found {
+		return {}, false
+	}
+	return u, true
 }
 
 handle_index :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	app := (^App)(user_data)
+	user, has_user := get_current_user(app, ctx)
+	user_id := user.id if has_user else 0
 
 	sync.mutex_lock(&app.mutex)
-	series_list, err := list_series(app.db, context.temp_allocator)
+	series_list, err := list_series_for_user(app.db, user_id, context.temp_allocator)
 	sync.mutex_unlock(&app.mutex)
 
 	if err != nil {
@@ -117,7 +335,8 @@ handle_index :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	http.respond_html(ctx, render_index(series_list))
+	user_ptr := &user if has_user else nil
+	http.respond_html(ctx, render_index(series_list, user_ptr))
 }
 
 handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -129,13 +348,16 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	app := (^App)(user_data)
+	user, has_user := get_current_user(app, ctx)
+	user_id := user.id if has_user else 0
 
 	sync.mutex_lock(&app.mutex)
 	series, found, err := get_series(app.db, i64(id), context.temp_allocator)
+	hearted, heart_count, heart_err := get_series_heart_info(app.db, i64(id), user_id)
 	sync.mutex_unlock(&app.mutex)
 
-	if err != nil {
-		log.errorf("failed to load series %d: %v", id, err)
+	if err != nil || heart_err != nil {
+		log.errorf("failed to load series %d: %v / %v", id, err, heart_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
@@ -157,7 +379,8 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		volume_tocs[i] = toc
 	}
 
-	http.respond_html(ctx, render_series(series, volume_tocs))
+	user_ptr := &user if has_user else nil
+	http.respond_html(ctx, render_series(series, volume_tocs, user_ptr, hearted, heart_count))
 }
 
 handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -170,6 +393,7 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	app := (^App)(user_data)
+	user, has_user := get_current_user(app, ctx)
 
 	sync.mutex_lock(&app.mutex)
 	vol, found, err := get_volume_detail(app.db, i64(volume_id), context.temp_allocator)
@@ -221,8 +445,468 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		next_href = format_chapter_href(vol.id, chapter + 1, chapters[chapter].fragment, context.temp_allocator)
 	}
 
-	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href)
+	user_ptr := &user if has_user else nil
+	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr)
 	http.respond_html(ctx, page_html)
+}
+
+handle_login_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	if _, ok := get_current_user(app, ctx); ok {
+		redirect_to(ctx, "/profile")
+		return
+	}
+	http.respond_html(ctx, render_login("", ""))
+}
+
+handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	body, body_ok := http.body_parser_collect(ctx)
+	if !body_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_login("", "Invalid request body."))
+		return
+	}
+
+	form, form_ok := http.body_url_encoded(string(body))
+	if !form_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_login("", "Invalid form submission."))
+		return
+	}
+
+	identifier := strings.trim_space(form["identifier"])
+	password := form["password"]
+
+	if len(identifier) == 0 || len(password) == 0 {
+		ctx.res.status = .Unauthorized
+		http.respond_html(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	user, found, lookup_err := get_user_by_identifier(app.db, identifier, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if lookup_err != nil {
+		log.errorf("login lookup failed: %v", lookup_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	if !found || !verify_password(password, user.password_hash) {
+		ctx.res.status = .Unauthorized
+		http.respond_html(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	token, sess_err := create_session(app.db, user.id, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if sess_err != nil {
+		log.errorf("session creation failed: %v", sess_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	set_session_cookie(ctx, token)
+	redirect_to(ctx, "/")
+}
+
+handle_signup_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	if _, ok := get_current_user(app, ctx); ok {
+		redirect_to(ctx, "/profile")
+		return
+	}
+	http.respond_html(ctx, render_signup("", "", ""))
+}
+
+handle_signup_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	body, body_ok := http.body_parser_collect(ctx)
+	if !body_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_signup("", "", "Invalid request body."))
+		return
+	}
+
+	form, form_ok := http.body_url_encoded(string(body))
+	if !form_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_signup("", "", "Invalid form submission."))
+		return
+	}
+
+	email := normalize_email(form["email"], context.temp_allocator)
+	username := strings.trim_space(form["username"])
+	password := form["password"]
+
+	if !validate_email(email) {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_signup(email, username, auth_failure_message(.Invalid_Email)))
+		return
+	}
+	if !validate_username(username) {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_signup(email, username, auth_failure_message(.Invalid_Username)))
+		return
+	}
+	if !validate_password(password) {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_signup(email, username, auth_failure_message(.Invalid_Password)))
+		return
+	}
+
+	pw_hash, hash_err := hash_password(password, context.temp_allocator)
+	if hash_err != nil {
+		log.errorf("password hashing failed: %v", hash_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	user, create_err := create_user(app.db, email, username, pw_hash, context.temp_allocator)
+	token := ""
+	sess_err: Auth_Error = nil
+	if create_err == nil {
+		token, sess_err = create_session(app.db, user.id, context.temp_allocator)
+	}
+	sync.mutex_unlock(&app.mutex)
+
+	if create_err != nil {
+		if failure, is_failure := create_err.(Auth_Failure); is_failure {
+			ctx.res.status = .Bad_Request
+			http.respond_html(ctx, render_signup(email, username, auth_failure_message(failure)))
+			return
+		}
+		log.errorf("create user failed: %v", create_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	if sess_err != nil {
+		log.errorf("session creation failed: %v", sess_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	set_session_cookie(ctx, token)
+	redirect_to(ctx, "/")
+}
+
+handle_logout_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	_, _ = http.body_parser_collect(ctx)
+
+	if token, ok := http.get_cookie(ctx, SESSION_COOKIE_NAME); ok && len(token) > 0 {
+		sync.mutex_lock(&app.mutex)
+		del_err := delete_session(app.db, token)
+		sync.mutex_unlock(&app.mutex)
+		if del_err != nil {
+			log.errorf("failed to delete session: %v", del_err)
+		}
+	}
+
+	clear_session_cookie(ctx)
+	redirect_to(ctx, "/")
+}
+
+handle_profile_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	user, ok := get_current_user(app, ctx)
+	if !ok {
+		redirect_to(ctx, "/login")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	hearted_series, err := list_hearted_series(app.db, user.id, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if err != nil {
+		log.errorf("failed to load hearted series for user %d: %v", user.id, err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	http.respond_html(ctx, render_profile(user, hearted_series, "", false, "", false))
+}
+
+handle_profile_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	user, ok := get_current_user(app, ctx)
+	if !ok {
+		redirect_to(ctx, "/login")
+		return
+	}
+
+	body, body_ok := http.body_parser_collect(ctx)
+	if !body_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	form, form_ok := http.body_url_encoded(string(body))
+	if !form_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	new_email := normalize_email(form["email"], context.temp_allocator)
+	new_username := strings.trim_space(form["username"])
+
+	sync.mutex_lock(&app.mutex)
+	upd_err := update_user_profile(app.db, user.id, new_email, new_username)
+	updated_user, found, get_err := get_user_by_id(app.db, user.id, context.temp_allocator)
+	hearted_series, hearts_err := list_hearted_series(app.db, user.id, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if get_err != nil || hearts_err != nil {
+		log.errorf("profile reload failed: %v / %v", get_err, hearts_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	if !found {
+		clear_session_cookie(ctx)
+		redirect_to(ctx, "/login")
+		return
+	}
+
+	if upd_err != nil {
+		if failure, is_failure := upd_err.(Auth_Failure); is_failure {
+			ctx.res.status = .Bad_Request
+			http.respond_html(ctx, render_profile(updated_user, hearted_series, auth_failure_message(failure), true, "", false, new_username, new_email))
+			return
+		}
+		log.errorf("profile update failed: %v", upd_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	http.respond_html(ctx, render_profile(updated_user, hearted_series, "Profile updated.", false, "", false))
+}
+
+handle_profile_password_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	user, ok := get_current_user(app, ctx)
+	if !ok {
+		redirect_to(ctx, "/login")
+		return
+	}
+
+	body, body_ok := http.body_parser_collect(ctx)
+	if !body_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	form, form_ok := http.body_url_encoded(string(body))
+	if !form_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	current_password := form["current_password"]
+	new_password := form["new_password"]
+	confirm_password := form["confirm_password"]
+
+	sync.mutex_lock(&app.mutex)
+	full_user, found, get_err := get_user_by_id(app.db, user.id, context.temp_allocator)
+	hearted_series, hearts_err := list_hearted_series(app.db, user.id, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if get_err != nil || hearts_err != nil {
+		log.errorf("password profile lookup failed: %v / %v", get_err, hearts_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	if !found {
+		clear_session_cookie(ctx)
+		redirect_to(ctx, "/login")
+		return
+	}
+
+	if !verify_password(current_password, full_user.password_hash) {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, "Current password is incorrect.", true))
+		return
+	}
+	if !validate_password(new_password) {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, auth_failure_message(.Invalid_Password), true))
+		return
+	}
+	if new_password != confirm_password {
+		ctx.res.status = .Bad_Request
+		http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, auth_failure_message(.Password_Mismatch), true))
+		return
+	}
+
+	new_hash, hash_err := hash_password(new_password, context.temp_allocator)
+	if hash_err != nil {
+		log.errorf("password hashing failed: %v", hash_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	upd_err := update_user_password(app.db, full_user.id, new_hash)
+	sync.mutex_unlock(&app.mutex)
+
+	if upd_err != nil {
+		log.errorf("password update failed: %v", upd_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	http.respond_html(ctx, render_profile(full_user, hearted_series, "", false, "Password updated.", false))
+}
+
+handle_series_heart_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	id, ok := http.route_param_int(ctx, "id")
+	if !ok || id <= 0 {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	app := (^App)(user_data)
+	_, _ = http.body_parser_collect(ctx)
+
+	user, has_user := get_current_user(app, ctx)
+	if !has_user {
+		if is_datastar_request(ctx) {
+			sync.mutex_lock(&app.mutex)
+			_, heart_count, _ := get_series_heart_info(app.db, i64(id), 0)
+			sync.mutex_unlock(&app.mutex)
+
+			sb := strings.builder_make(context.temp_allocator)
+			sse_patch_elements(&sb, render_heart_control(i64(id), false, heart_count, false))
+			respond_sse(ctx, strings.to_string(sb))
+			return
+		}
+		redirect_to(ctx, "/login")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	hearted, heart_count, series_found, toggle_err := toggle_series_heart(app.db, user.id, i64(id))
+	sync.mutex_unlock(&app.mutex)
+
+	if toggle_err != nil {
+		log.errorf("failed to toggle heart for series %d: %v", id, toggle_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	if !series_found {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return
+	}
+
+	if is_datastar_request(ctx) {
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_heart_control(i64(id), hearted, heart_count, true))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	redirect_to(ctx, fmt.tprintf("/series/%d", id))
+}
+
+handle_admin_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	user, ok := get_current_user(app, ctx)
+	if !ok {
+		redirect_to(ctx, "/login")
+		return
+	}
+	if !user.is_admin {
+		ctx.res.status = .Forbidden
+		http.respond_plain(ctx, "Forbidden")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	stats, stats_err := get_admin_stats(app.db)
+	sync.mutex_unlock(&app.mutex)
+
+	if stats_err != nil {
+		log.errorf("failed to load admin stats: %v", stats_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	http.respond_html(ctx, render_admin(&user, stats))
+}
+
+handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	_, _ = http.body_parser_collect(ctx)
+
+	user, ok := get_current_user(app, ctx)
+	if !ok {
+		if is_datastar_request(ctx) {
+			ctx.res.status = .Unauthorized
+			http.respond_plain(ctx, "Unauthorized")
+			return
+		}
+		redirect_to(ctx, "/login")
+		return
+	}
+	if !user.is_admin {
+		ctx.res.status = .Forbidden
+		http.respond_plain(ctx, "Forbidden")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	added, scan_err := scan_library(app.db, app.library_dir, app.covers_dir)
+	stats, stats_err := get_admin_stats(app.db)
+	sync.mutex_unlock(&app.mutex)
+
+	if stats_err != nil {
+		log.errorf("failed to load admin stats after scan: %v", stats_err)
+	}
+
+	msg := ""
+	is_err := false
+	if scan_err != nil {
+		log.errorf("admin scan failed: %v", scan_err)
+		msg = fmt.tprintf("Library scan failed: %v", scan_err)
+		is_err = true
+	} else {
+		msg = fmt.tprintf("Library scan complete: %d volume(s) added.", added)
+	}
+
+	if is_datastar_request(ctx) {
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_admin_scan_panel(stats, msg, is_err))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	http.respond_html(ctx, render_admin(&user, stats, msg, is_err))
 }
 
 handle_epub_asset :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -242,6 +926,7 @@ handle_epub_asset :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	app := (^App)(user_data)
+	user, has_user := get_current_user(app, ctx)
 
 	sync.mutex_lock(&app.mutex)
 	vol, found, err := get_volume_detail(app.db, i64(volume_id), context.temp_allocator)
@@ -321,7 +1006,9 @@ main :: proc() {
 	log.infof("library scan complete: %d volume(s) added", added)
 
 	app := App{
-		db = db,
+		db          = db,
+		library_dir = "library",
+		covers_dir  = "static/covers",
 	}
 
 	r := http.router_make()
@@ -329,8 +1016,19 @@ main :: proc() {
 
 	http.route_get(&r, "/", http.handler(&app, handle_index))
 	http.route_get(&r, "/series/:id", http.handler(&app, handle_series))
+	http.route_post(&r, "/series/:id/heart", http.body_parser, http.handler(&app, handle_series_heart_post))
 	http.route_get(&r, "/read/:volume_id/:chapter", http.handler(&app, handle_read))
 	http.route_get(&r, "/epub/:volume_id/*", http.handler(&app, handle_epub_asset))
+	http.route_get(&r, "/login", http.handler(&app, handle_login_get))
+	http.route_post(&r, "/login", http.body_parser, http.handler(&app, handle_login_post))
+	http.route_get(&r, "/signup", http.handler(&app, handle_signup_get))
+	http.route_post(&r, "/signup", http.body_parser, http.handler(&app, handle_signup_post))
+	http.route_post(&r, "/logout", http.body_parser, http.handler(&app, handle_logout_post))
+	http.route_get(&r, "/profile", http.handler(&app, handle_profile_get))
+	http.route_post(&r, "/profile", http.body_parser, http.handler(&app, handle_profile_post))
+	http.route_post(&r, "/profile/password", http.body_parser, http.handler(&app, handle_profile_password_post))
+	http.route_get(&r, "/admin", http.handler(&app, handle_admin_get))
+	http.route_post(&r, "/admin/scan", http.body_parser, http.handler(&app, handle_admin_scan_post))
 	http.route_get(&r, "/static/*", proc(ctx: ^http.Ctx) {
 		http.respond_dir(ctx, "static", http.route_suffix(ctx))
 	})

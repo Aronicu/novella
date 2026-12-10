@@ -143,10 +143,12 @@ test_render_read :: proc(t: ^testing.T) {
 	}
 
 	html_mid := render_read(vol, "Chapter 1: Start", "<p>Body text</p>", "/read/5/1", "/read/5/3")
+	testing.expect(t, strings.contains(html_mid, `<a href="/">Novella</a>`))
 	testing.expect(t, strings.contains(html_mid, `<a href="/series/2">Campfire &lt;Cooking&gt;</a>`))
 	testing.expect(t, strings.contains(html_mid, `<p class="reader-volume">Volume 1 &amp; More</p>`))
 	testing.expect(t, strings.contains(html_mid, `<h1>Chapter 1: Start</h1>`))
 	testing.expect(t, strings.contains(html_mid, `<a class="reader-prev" href="/read/5/1">&lt;Prev</a>`))
+	testing.expect(t, strings.contains(html_mid, `<a class="reader-top" href="#top">Top</a>`))
 	testing.expect(t, strings.contains(html_mid, `<a class="reader-next" href="/read/5/3">Next&gt;</a>`))
 	testing.expect(t, strings.contains(html_mid, `<p>Body text</p>`))
 

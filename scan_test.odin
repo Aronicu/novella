@@ -246,9 +246,10 @@ test_get_series_and_toc :: proc(t: ^testing.T) {
 test_render_series :: proc(t: ^testing.T) {
 	vols := [2]Volume{
 		{
-			id        = 10,
-			series_id = 3,
-			name      = "Volume 01",
+			id         = 10,
+			series_id  = 3,
+			name       = "Volume 01",
+			cover_path = "static/covers/vol10.jpg",
 		},
 		{
 			id        = 11,
@@ -285,11 +286,112 @@ test_render_series :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(html, `<h1>My &lt;Series&gt; &amp; More</h1>`))
 	testing.expect(t, strings.contains(html, `<p>Jane Doe</p>`))
 	testing.expect(t, strings.contains(html, `<h2>Volumes</h2>`))
-	testing.expect(t, strings.contains(html, `<h3>Volume 01</h3>`))
-	testing.expect(t, strings.contains(html, `<h3>Volume 02 &amp; Extras</h3>`))
+	testing.expect(t, strings.contains(html, `<details>`))
+	testing.expect(t, !strings.contains(html, `<details open`))
+	testing.expect(t, strings.contains(html, `<summary><h3>Volume 01</h3></summary>`))
+	testing.expect(t, strings.contains(html, `<img class="volume-cover" src="/static/covers/vol10.jpg" alt="Volume 01" loading="lazy">`))
+	testing.expect(t, strings.contains(html, `<summary><h3>Volume 02 &amp; Extras</h3></summary>`))
 	testing.expect(t, strings.contains(html, `<ul class="toc">`))
 	testing.expect(t, strings.contains(html, `<li><a href="/read/10/1">Prologue</a></li>`))
 	testing.expect(t, strings.contains(html, `<li><a href="/read/10/2">Chapter 1 &amp; Start</a><ul class="toc"><li><a href="/read/10/3#sec1">Part 1.1</a></li></ul></li>`))
 	testing.expect(t, strings.contains(html, `<li>Divider</li>`))
 	testing.expect(t, strings.contains(html, `<li><a href="/read/11/1#start">Opening</a></li>`))
+}
+
+@(test)
+test_scan_removes_deleted_books_and_series :: proc(t: ^testing.T) {
+	lib_dir := ".test_rm_lib"
+	series1_dir := ".test_rm_lib/Series One"
+	series2_dir := ".test_rm_lib/Series Two"
+	covers_dir := ".test_rm_covers"
+
+	_ = os.remove_all(lib_dir)
+	_ = os.remove_all(covers_dir)
+	defer os.remove_all(lib_dir)
+	defer os.remove_all(covers_dir)
+
+	testing.expect_value(t, os.make_directory_all(series1_dir), nil)
+	testing.expect_value(t, os.make_directory_all(series2_dir), nil)
+
+	v1_bytes, r1_err := os.read_entire_file_from_path(
+		"library/By the Grace of the Gods/By the Grace of the Gods - Volume 01 [J-Novel Club][Premium].epub",
+		context.allocator,
+	)
+	testing.expect_value(t, r1_err, nil)
+	defer delete(v1_bytes)
+
+	v2_bytes, r2_err := os.read_entire_file_from_path(
+		"library/By the Grace of the Gods/By the Grace of the Gods - Volume 02 [J-Novel Club][Premium].epub",
+		context.allocator,
+	)
+	testing.expect_value(t, r2_err, nil)
+	defer delete(v2_bytes)
+
+	testing.expect_value(t, os.write_entire_file(".test_rm_lib/Series One/Vol 01.epub", v1_bytes), nil)
+	testing.expect_value(t, os.write_entire_file(".test_rm_lib/Series One/Vol 02.epub", v2_bytes), nil)
+	testing.expect_value(t, os.write_entire_file(".test_rm_lib/Series Two/Vol 01.epub", v1_bytes), nil)
+	testing.expect_value(t, os.write_entire_file(".test_rm_lib/Standalone.epub", v1_bytes), nil)
+
+	db, db_err := sqlite3.open(":memory:")
+	testing.expect_value(t, db_err, nil)
+	defer sqlite3.close(db)
+
+	added1, err1 := scan_library(db, lib_dir, covers_dir)
+	testing.expect_value(t, err1, nil)
+	testing.expect_value(t, added1, 4)
+
+	list1, l1_err := load_series(db)
+	testing.expect_value(t, l1_err, nil)
+	testing.expect_value(t, len(list1), 3)
+
+	s1_v1_cover := strings.clone(list1[0].volumes[0].cover_path)
+	s1_v2_cover := strings.clone(list1[0].volumes[1].cover_path)
+	s2_v1_cover := strings.clone(list1[1].volumes[0].cover_path)
+	standalone_cover := strings.clone(list1[2].volumes[0].cover_path)
+	defer delete(s1_v1_cover)
+	defer delete(s1_v2_cover)
+	defer delete(s2_v1_cover)
+	defer delete(standalone_cover)
+
+	testing.expect_value(t, list1[0].name, "Series One")
+	testing.expect_value(t, list1[0].cover_path, s1_v2_cover)
+	testing.expect_value(t, list1[1].name, "Series Two")
+	testing.expect_value(t, list1[2].name, "Standalone")
+	destroy_series_list(list1)
+
+	testing.expect_value(t, os.remove(".test_rm_lib/Series One/Vol 02.epub"), nil)
+	testing.expect_value(t, os.remove(".test_rm_lib/Series Two/Vol 01.epub"), nil)
+	testing.expect_value(t, os.remove(".test_rm_lib/Standalone.epub"), nil)
+
+	added2, err2 := scan_library(db, lib_dir, covers_dir)
+	testing.expect_value(t, err2, nil)
+	testing.expect_value(t, added2, 0)
+
+	testing.expect(t, os.exists(s1_v1_cover))
+	testing.expect(t, !os.exists(s1_v2_cover))
+	testing.expect(t, !os.exists(s2_v1_cover))
+	testing.expect(t, !os.exists(standalone_cover))
+
+	list2, l2_err := load_series(db)
+	testing.expect_value(t, l2_err, nil)
+	testing.expect_value(t, len(list2), 1)
+	testing.expect_value(t, list2[0].name, "Series One")
+	testing.expect_value(t, list2[0].volume_count, i64(1))
+	testing.expect_value(t, len(list2[0].volumes), 1)
+	testing.expect_value(t, list2[0].volumes[0].name, "Vol 01")
+	testing.expect_value(t, list2[0].cover_path, s1_v1_cover)
+	destroy_series_list(list2)
+
+	testing.expect_value(t, os.remove_all(series1_dir), nil)
+
+	added3, err3 := scan_library(db, lib_dir, covers_dir)
+	testing.expect_value(t, err3, nil)
+	testing.expect_value(t, added3, 0)
+
+	testing.expect(t, !os.exists(s1_v1_cover))
+
+	list3, l3_err := load_series(db)
+	testing.expect_value(t, l3_err, nil)
+	defer destroy_series_list(list3)
+	testing.expect_value(t, len(list3), 0)
 }

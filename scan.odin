@@ -43,6 +43,8 @@ Series :: struct {
 	author:       string,
 	cover_path:   string,
 	volume_count: i64,
+	heart_count:  i64,
+	hearted:      bool,
 	volumes:      []Volume `sqlite:"-"`,
 }
 
@@ -99,6 +101,31 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 			FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
 		);
 		CREATE INDEX IF NOT EXISTS idx_volumes_series_name ON volumes(series_id, name ASC);
+		CREATE TABLE IF NOT EXISTS users (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+			password_hash TEXT NOT NULL,
+			is_admin INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		);
+		CREATE TABLE IF NOT EXISTS sessions (
+			token TEXT PRIMARY KEY,
+			user_id INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			expires_at INTEGER NOT NULL,
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+		CREATE TABLE IF NOT EXISTS user_hearts (
+			user_id INTEGER NOT NULL,
+			series_id INTEGER NOT NULL,
+			created_at INTEGER NOT NULL,
+			PRIMARY KEY (user_id, series_id),
+			FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+			FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
+		);
+		CREATE INDEX IF NOT EXISTS idx_user_hearts_series ON user_hearts(series_id);
 	`)
 	if err != nil {
 		return err
@@ -298,11 +325,9 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 	}
 	defer delete(latest_cover)
 
-	if found_cover {
-		u_err := sqlite3.exec(db, "UPDATE series SET cover_path = ?1 WHERE id = ?2;", latest_cover, series_id)
-		if u_err != nil {
-			return u_err
-		}
+	cover_val := latest_cover if found_cover else ""
+	if u_err := sqlite3.exec(db, "UPDATE series SET cover_path = ?1 WHERE id = ?2;", cover_val, series_id); u_err != nil {
+		return u_err
 	}
 
 	latest_author, found_author, a_err := sqlite3.query_one(
@@ -316,11 +341,9 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 	}
 	defer delete(latest_author)
 
-	if found_author {
-		u_err := sqlite3.exec(db, "UPDATE series SET author = ?1 WHERE id = ?2;", latest_author, series_id)
-		if u_err != nil {
-			return u_err
-		}
+	author_val := latest_author if found_author else ""
+	if u_err := sqlite3.exec(db, "UPDATE series SET author = ?1 WHERE id = ?2;", author_val, series_id); u_err != nil {
+		return u_err
 	}
 
 	return nil
@@ -437,6 +460,88 @@ scan_standalone_epub :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, filena
 	return 1 if was_added else 0, nil
 }
 
+destroy_found_epubs :: proc(found_epubs: ^map[string]struct{}) {
+	for path in found_epubs {
+		delete(path)
+	}
+	delete(found_epubs^)
+}
+
+collect_found_epubs :: proc(clean_lib_dir: string, entries: []os.File_Info) -> (found_epubs: map[string]struct{}, err: Scan_Error) {
+	found_epubs = make(map[string]struct{}, context.allocator)
+	for entry in entries {
+		if entry.type == .Directory {
+			series_dir := fmt.aprintf("%s/%s", clean_lib_dir, entry.name)
+			sub_entries, read_err := os.read_all_directory_by_path(series_dir, context.allocator)
+			delete(series_dir)
+			if read_err != nil {
+				destroy_found_epubs(&found_epubs)
+				return nil, read_err
+			}
+			for fi in sub_entries {
+				if fi.type == .Regular && is_epub_file(fi.name) {
+					epub_path := fmt.aprintf("%s/%s/%s", clean_lib_dir, entry.name, fi.name)
+					found_epubs[epub_path] = {}
+				}
+			}
+			os.file_info_slice_delete(sub_entries, context.allocator)
+		} else if entry.type == .Regular && is_epub_file(entry.name) {
+			epub_path := fmt.aprintf("%s/%s", clean_lib_dir, entry.name)
+			found_epubs[epub_path] = {}
+		}
+	}
+	return found_epubs, nil
+}
+
+prune_removed_volumes :: proc(db: ^sqlite3.Sqlite3, found_epubs: map[string]struct{}) -> Scan_Error {
+	Existing_Volume :: struct {
+		id:         i64,
+		epub_path:  string,
+		cover_path: string,
+	}
+
+	existing_vols, q_err := sqlite3.query_all(
+		db,
+		Existing_Volume,
+		"SELECT id, epub_path, cover_path FROM volumes;",
+	)
+	if q_err != nil {
+		return q_err
+	}
+	defer {
+		for v in existing_vols {
+			delete(v.epub_path)
+			delete(v.cover_path)
+		}
+		delete(existing_vols)
+	}
+
+	for v in existing_vols {
+		if v.epub_path in found_epubs {
+			continue
+		}
+		if del_err := sqlite3.exec(db, "DELETE FROM volumes WHERE id = ?1;", v.id); del_err != nil {
+			return del_err
+		}
+		if len(v.cover_path) > 0 {
+			_, still_used, c_err := sqlite3.query_one(
+				db,
+				i64,
+				"SELECT id FROM volumes WHERE cover_path = ?1 LIMIT 1;",
+				v.cover_path,
+			)
+			if c_err != nil {
+				return c_err
+			}
+			if !still_used {
+				_ = os.remove(v.cover_path)
+			}
+		}
+	}
+
+	return nil
+}
+
 scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir := "static/covers") -> (added: int, err: Scan_Error) {
 	if init_err := init_db(db); init_err != nil {
 		return 0, init_err
@@ -452,6 +557,16 @@ scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir 
 		return 0, read_err
 	}
 	defer os.file_info_slice_delete(entries, context.allocator)
+
+	found_epubs, collect_err := collect_found_epubs(clean_lib_dir, entries)
+	if collect_err != nil {
+		return 0, collect_err
+	}
+	defer destroy_found_epubs(&found_epubs)
+
+	if prune_err := prune_removed_volumes(db, found_epubs); prune_err != nil {
+		return 0, prune_err
+	}
 
 	slice.sort_by(entries, proc(a, b: os.File_Info) -> bool {
 		return a.name < b.name
@@ -474,20 +589,41 @@ scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir 
 		}
 	}
 
+	if clean_err := sqlite3.exec(
+		db,
+		"DELETE FROM series WHERE NOT EXISTS (SELECT 1 FROM volumes WHERE volumes.series_id = series.id);",
+	); clean_err != nil {
+		return total_added, clean_err
+	}
+
 	return total_added, nil
 }
 
-list_series :: proc(db: ^sqlite3.Sqlite3, allocator := context.allocator) -> (series_list: []Series, err: Scan_Error) {
+list_series_for_user :: proc(db: ^sqlite3.Sqlite3, user_id: i64, allocator := context.allocator) -> (series_list: []Series, err: Scan_Error) {
 	series_rows, s_err := sqlite3.query_all(
 		db,
 		Series,
-		"SELECT s.id, s.name, s.author, s.cover_path, COUNT(v.id) AS volume_count FROM series s LEFT JOIN volumes v ON v.series_id = s.id GROUP BY s.id ORDER BY s.name ASC;",
+		`SELECT
+			s.id,
+			s.name,
+			s.author,
+			s.cover_path,
+			(SELECT COUNT(*) FROM volumes v WHERE v.series_id = s.id) AS volume_count,
+			(SELECT COUNT(*) FROM user_hearts uh WHERE uh.series_id = s.id) AS heart_count,
+			EXISTS(SELECT 1 FROM user_hearts uh WHERE uh.series_id = s.id AND uh.user_id = ?1) AS hearted
+		FROM series s
+		ORDER BY s.name ASC;`,
+		user_id,
 		allocator = allocator,
 	)
 	if s_err != nil {
 		return nil, s_err
 	}
 	return series_rows, nil
+}
+
+list_series :: proc(db: ^sqlite3.Sqlite3, allocator := context.allocator) -> (series_list: []Series, err: Scan_Error) {
+	return list_series_for_user(db, 0, allocator)
 }
 
 load_series :: proc(db: ^sqlite3.Sqlite3, allocator := context.allocator) -> (series_list: []Series, err: Scan_Error) {
