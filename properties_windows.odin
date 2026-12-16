@@ -1,3 +1,4 @@
+#+build windows
 package main
 
 import "base:runtime"
@@ -162,7 +163,7 @@ props_handle_save :: proc(dlg: ^Props_Dialog_State) {
 	}
 
 	startup_checked := win.SendMessageW(dlg.startup_check, win.BM_GETCHECK, 0, 0) == win.BST_CHECKED
-	if !set_windows_startup_enabled(startup_checked, dlg.tray.exe_path) {
+	if !set_startup_enabled(startup_checked, dlg.tray.exe_path) {
 		show_props_error(dlg.hwnd, "Settings were saved, but updating Windows startup failed.")
 	}
 
@@ -365,7 +366,7 @@ open_properties_dialog :: proc(state: ^Tray_State) {
 		nil,
 	)
 	set_ctrl_font(dlg.startup_check, dlg.font)
-	if is_windows_startup_enabled() {
+	if is_startup_enabled() {
 		_ = win.SendMessageW(dlg.startup_check, win.BM_SETCHECK, win.BST_CHECKED, 0)
 	}
 

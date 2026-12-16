@@ -7,9 +7,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:terminal"
-import "core:thread"
 import "core:time"
-import win "core:sys/windows"
 import http "core:http/server"
 import "epub"
 import "sqlite3"
@@ -2169,81 +2167,6 @@ sse_patch_signals :: proc(sb: ^strings.Builder, json_payload: string) {
 	strings.write_string(sb, "\n\n")
 }
 
-Server_Control_Ctx :: struct {
-	server:   ^http.Server,
-	app:      ^App,
-	logger:   log.Logger,
-	out_lock: ^sync.Mutex,
-}
-
-ipc_write_line :: proc(line: string, out_lock: ^sync.Mutex = nil) {
-	if out_lock != nil {
-		sync.mutex_lock(out_lock)
-		defer sync.mutex_unlock(out_lock)
-	}
-	h_out := win.GetStdHandle(win.STD_OUTPUT_HANDLE)
-	if h_out == nil || h_out == win.INVALID_HANDLE_VALUE {
-		return
-	}
-	msg := fmt.tprintf("%s\n", line)
-	data := transmute([]byte)msg
-	written: win.DWORD = 0
-	_ = win.WriteFile(h_out, raw_data(data), win.DWORD(len(data)), &written, nil)
-}
-
-server_control_thread_proc :: proc(ctl: ^Server_Control_Ctx) {
-	context.logger = ctl.logger
-	h_in := win.GetStdHandle(win.STD_INPUT_HANDLE)
-	if h_in == nil || h_in == win.INVALID_HANDLE_VALUE {
-		return
-	}
-
-	line_buf := strings.builder_make()
-	defer strings.builder_destroy(&line_buf)
-
-	read_buf: [256]byte
-	for {
-		bytes_read: win.DWORD = 0
-		ok := win.ReadFile(h_in, &read_buf[0], win.DWORD(len(read_buf)), &bytes_read, nil)
-		if !ok || bytes_read == 0 {
-			log.info("control pipe closed, shutting down server")
-			http.shutdown(ctl.server)
-			return
-		}
-
-		for i in 0 ..< int(bytes_read) {
-			b := read_buf[i]
-			if b == '\r' {
-				continue
-			}
-			if b == '\n' {
-				cmd := strings.trim_space(strings.to_string(line_buf))
-				if cmd == "STOP" {
-					log.info("received stop command, shutting down server")
-					http.shutdown(ctl.server)
-					return
-				}
-				if cmd == "SCAN" {
-					sync.mutex_lock(&ctl.app.mutex)
-					added, scan_err := scan_library(ctl.app.db, ctl.app.library_dir, ctl.app.covers_dir)
-					sync.mutex_unlock(&ctl.app.mutex)
-					if scan_err != nil {
-						log.errorf("tray scan failed: %v", scan_err)
-						ipc_write_line(fmt.tprintf("SCAN_ERR %v", scan_err), ctl.out_lock)
-					} else {
-						log.infof("tray scan complete: %d volume(s) added", added)
-						ipc_write_line(fmt.tprintf("SCAN_OK %d", added), ctl.out_lock)
-					}
-				}
-				strings.builder_reset(&line_buf)
-				free_all(context.temp_allocator)
-			} else {
-				strings.write_byte(&line_buf, b)
-			}
-		}
-	}
-}
-
 init_file_logger :: proc(exe_dir: string) -> (logger: log.Logger, is_file: bool) {
 	log_path := log_file_path(exe_dir, context.temp_allocator)
 	f, err := os.open(log_path, os.O_WRONLY | os.O_CREATE | os.O_APPEND)
@@ -2410,10 +2333,7 @@ run_server_mode :: proc() {
 		logger   = context.logger,
 		out_lock = &out_lock,
 	}
-	h_in := win.GetStdHandle(win.STD_INPUT_HANDLE)
-	if h_in != nil && h_in != win.INVALID_HANDLE_VALUE && win.GetFileType(h_in) == win.FILE_TYPE_PIPE {
-		_ = thread.create_and_start_with_poly_data(&ctl, server_control_thread_proc, self_cleanup = true)
-	}
+	start_server_control_thread(&ctl)
 
 	ipc_write_line("READY", &out_lock)
 
