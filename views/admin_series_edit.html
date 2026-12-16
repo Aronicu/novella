@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="UTF-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>Edit %s - Novella</title>
+	<link rel="icon" type="image/png" href="/static/icon.png">
+	<link rel="icon" type="image/x-icon" href="/favicon.ico">
+	<link rel="apple-touch-icon" href="/static/icon.png">
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&display=swap">
+	<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+	<main id="admin-page">
+		%s
+
+		<div class="editor-page-head">
+			<h1 class="page-title">Edit Novel</h1>
+			<div class="editor-head-links">
+				<a class="btn btn-secondary" href="/series/%d">View Novel</a>
+				<a class="btn btn-secondary" href="/admin">Back to Admin</a>
+			</div>
+		</div>
+
+		<section class="panel-card editor-card" id="series-edit-app">
+			<div id="editor-alert" class="alert alert-error" hidden></div>
+
+			<div class="editor-top-grid">
+				<div class="editor-cover-panel">
+					<img id="editor-cover-preview" class="editor-cover-preview" src="/static/cover-fallback.png" alt="Series cover">
+					<div class="editor-cover-controls">
+						<span id="editor-cover-label" class="editor-cover-label">Cover: Latest volume</span>
+						<div class="editor-cover-actions">
+							<button type="button" id="btn-cover-latest" class="btn btn-sm">Use Latest</button>
+							<button type="button" id="btn-cover-upload" class="btn btn-sm">Upload Cover</button>
+							<input id="editor-cover-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+						</div>
+					</div>
+				</div>
+
+				<div class="editor-meta-panel">
+					<div class="form-group">
+						<label for="editor-series-name">Novel Title</label>
+						<input id="editor-series-name" type="text" value="%s" placeholder="Enter novel title" required>
+					</div>
+
+					<div class="form-group">
+						<label>Visibility</label>
+						<div class="visibility-toggle" role="group" aria-label="Novel visibility">
+							<button type="button" id="vis-public" class="visibility-btn">Public</button>
+							<button type="button" id="vis-private" class="visibility-btn">Private</button>
+						</div>
+					</div>
+
+					<div class="editor-add-more">
+						<div id="editor-dropzone" class="upload-dropzone upload-dropzone-compact" tabindex="0" role="button">
+							<input id="editor-file-input" type="file" accept=".zip,.epub" multiple hidden>
+							<div class="upload-dropzone-text">
+								<strong>Add .epub or .zip files to this series</strong>
+								<span>Uploaded volumes appear below as "New" until you save</span>
+							</div>
+						</div>
+						<div id="editor-upload-status" class="upload-status" hidden>
+							<div class="upload-progress-bar"><div id="editor-upload-progress-fill" class="upload-progress-fill"></div></div>
+							<div id="editor-upload-progress-meta" class="upload-progress-meta"></div>
+						</div>
+					</div>
+				</div>
+			</div>
+
+			<div class="editor-volumes-head">
+				<h2>Volumes (<span id="editor-volume-count">0</span>)</h2>
+				<div class="editor-volumes-tools">
+					<button type="button" id="btn-natural-sort" class="btn btn-sm">Auto-Sort Naturally</button>
+					<button type="button" id="btn-reverse-order" class="btn btn-sm">Reverse Order</button>
+				</div>
+			</div>
+
+			<p class="upload-hint">Drag rows or use the arrow buttons to reorder. Changes (including added or removed volumes) are applied only when you click Save Changes.</p>
+
+			<div id="editor-volumes-list" class="editor-volumes-list"></div>
+
+			<div class="editor-footer-actions">
+				<div class="editor-footer-left">
+					<button type="button" id="btn-save-series" class="btn btn-primary">Save Changes</button>
+					<button type="button" id="btn-cancel-edit" class="btn btn-secondary">Cancel</button>
+				</div>
+				<button type="button" id="btn-delete-series" class="btn btn-danger">Delete Series</button>
+			</div>
+		</section>
+	</main>
+	<script id="series-edit-data" type="application/json">%s</script>
+	<script src="/static/admin_upload.js" defer></script>
+</body>
+</html>

@@ -23,10 +23,12 @@ ADMIN_TEMPLATE :: #load("views/admin.html", string)
 HISTORY_TEMPLATE :: #load("views/history.html", string)
 
 App :: struct {
-	db:          ^sqlite3.Sqlite3,
-	mutex:       sync.Mutex,
-	library_dir: string,
-	covers_dir:  string,
+	db:           ^sqlite3.Sqlite3,
+	mutex:        sync.Mutex,
+	upload_mutex: sync.Mutex,
+	library_dir:  string,
+	covers_dir:   string,
+	staging_dir:  string,
 }
 
 COVER_FALLBACK_URL :: "/static/cover-fallback.png"
@@ -432,7 +434,8 @@ render_series :: proc(
 	heart_html := render_heart_control(s.id, hearted, heart_count, logged_in)
 	continue_html := render_series_continue(s, volume_tocs, progress_items, logged_in)
 	visibility_html := render_series_visibility_control(s.id, s.is_private, is_admin)
-	actions_html := fmt.tprintf(`<div class="series-actions">%s%s%s</div>`, heart_html, continue_html, visibility_html)
+	edit_html := fmt.tprintf(`<a class="btn btn-secondary" href="/admin/series/%d/edit">Edit</a>`, s.id) if is_admin else ""
+	actions_html := fmt.tprintf(`<div class="series-actions">%s%s%s%s</div>`, heart_html, continue_html, visibility_html, edit_html)
 	return fmt.tprintf(
 		SERIES_PAGE_TEMPLATE,
 		escaped_name,
@@ -589,17 +592,22 @@ render_admin_scan_panel :: proc(stats: Admin_Stats, status_msg: string, is_err: 
 	)
 }
 
+render_admin_upload_panel :: proc() -> string {
+	return `<section id="admin-upload-panel" class="panel-card"><h2>Upload Novel</h2><p class="upload-hint">Drop a <code>.zip</code> archive (named after the novel) or multiple <code>.epub</code> files. Uploads start immediately and open a review page before publishing.</p><div id="admin-upload-dropzone" class="upload-dropzone" tabindex="0" role="button" aria-label="Upload novel files"><input id="admin-upload-input" type="file" accept=".zip,.epub" multiple hidden><div class="upload-dropzone-text"><strong>Drop .zip or .epub files here</strong><span>or click to choose files</span></div></div><div id="admin-upload-status" class="upload-status" hidden><div class="upload-progress-bar"><div id="admin-upload-progress-fill" class="upload-progress-fill"></div></div><div id="admin-upload-progress-meta" class="upload-progress-meta"></div></div><div id="admin-upload-error" class="alert alert-error" hidden></div></section>`
+}
+
 render_admin_series_row :: proc(s: Series) -> string {
 	meta := fmt.tprintf("%d volume(s)", s.volume_count)
 	if len(s.author) > 0 {
 		meta = fmt.tprintf("%s · %d volume(s)", escape_html(s.author), s.volume_count)
 	}
 	return fmt.tprintf(
-		`<div id="admin-series-row-%d" class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><a class="admin-series-name" href="/series/%d">%s</a></div><span class="admin-series-meta">%s</span></div>%s</div>`,
+		`<div id="admin-series-row-%d" class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><a class="admin-series-name" href="/series/%d">%s</a></div><span class="admin-series-meta">%s</span></div><div class="admin-series-actions"><a class="btn btn-secondary btn-sm" href="/admin/series/%d/edit">Edit</a>%s</div></div>`,
 		s.id,
 		s.id,
 		escape_html(s.name),
 		meta,
+		s.id,
 		render_visibility_selector(s.id, s.is_private, "/admin/series"),
 	)
 }
@@ -726,6 +734,7 @@ render_admin :: proc(
 		ADMIN_TEMPLATE,
 		render_site_header(user),
 		render_admin_scan_panel(stats, status_msg, is_err),
+		render_admin_upload_panel(),
 		render_admin_registration_panel(allow_registration),
 		render_admin_create_user_panel(user_msg, user_is_err, form_email, form_username, form_is_admin),
 		render_admin_users_panel(users, current_user_id, users_msg, users_is_err),
@@ -2263,10 +2272,15 @@ run_server_mode :: proc() {
 	}
 	log.infof("library scan complete: %d volume(s) added", added)
 
+	staging_dir := staging_root_dir(lib_dir)
+	defer delete(staging_dir)
+	cleanup_stale_uploads(staging_dir)
+
 	app := App{
 		db          = db,
 		library_dir = lib_dir,
 		covers_dir  = "static/covers",
+		staging_dir = staging_dir,
 	}
 
 	r := http.router_make()
@@ -2297,6 +2311,17 @@ run_server_mode :: proc() {
 	http.route_post(&r, "/admin/users", http.body_parser, http.handler(&app, handle_admin_users_post))
 	http.route_post(&r, "/admin/users/:id/delete", http.body_parser, http.handler(&app, handle_admin_user_delete_post))
 	http.route_post(&r, "/admin/series/:id/visibility/:visibility", http.body_parser, http.handler(&app, handle_admin_series_visibility_post))
+	http.route_post(&r, "/admin/uploads", http.body_parser, http.handler(&app, handle_admin_upload_create_post))
+	http.route_post(&r, "/admin/uploads/:id/file", http.handler(&app, handle_admin_upload_file_post))
+	http.route_post(&r, "/admin/uploads/:id/cover", http.handler(&app, handle_admin_upload_cover_post))
+	http.route_get(&r, "/admin/uploads/:id/cover/:filename", http.handler(&app, handle_admin_upload_cover_get))
+	http.route_post(&r, "/admin/uploads/:id/volumes/:vol_id/delete", http.body_parser, http.handler(&app, handle_admin_upload_volume_delete_post))
+	http.route_get(&r, "/admin/uploads/:id", http.handler(&app, handle_admin_upload_review_get))
+	http.route_post(&r, "/admin/uploads/:id/publish", http.body_parser, http.handler(&app, handle_admin_upload_publish_post))
+	http.route_post(&r, "/admin/uploads/:id/cancel", http.body_parser, http.handler(&app, handle_admin_upload_cancel_post))
+	http.route_get(&r, "/admin/series/:id/edit", http.handler(&app, handle_admin_series_edit_get))
+	http.route_post(&r, "/admin/series/:id/edit", http.body_parser, http.handler(&app, handle_admin_series_edit_post))
+	http.route_post(&r, "/admin/series/:id/delete", http.body_parser, http.handler(&app, handle_admin_series_delete_post))
 	http.route_get(&r, "/favicon.ico", proc(ctx: ^http.Ctx) {
 		_ = http.set_header(ctx, .Cache_Control, "no-cache")
 		http.respond_file_path(ctx, "static/icon.ico")

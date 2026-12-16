@@ -25,6 +25,7 @@ Volume :: struct {
 	author:     string,
 	epub_path:  string,
 	cover_path: string,
+	sort_order: i64,
 }
 
 Volume_Detail :: struct {
@@ -39,15 +40,78 @@ Volume_Detail :: struct {
 }
 
 Series :: struct {
-	id:           i64,
-	name:         string,
-	author:       string,
-	cover_path:   string,
-	is_private:   bool,
-	volume_count: i64,
-	heart_count:  i64,
-	hearted:      bool,
-	volumes:      []Volume `sqlite:"-"`,
+	id:                i64,
+	name:              string,
+	dir_name:          string,
+	author:            string,
+	cover_path:        string,
+	custom_cover_path: string,
+	cover_volume_id:   i64,
+	is_private:        bool,
+	volume_count:      i64,
+	heart_count:       i64,
+	hearted:           bool,
+	volumes:           []Volume `sqlite:"-"`,
+}
+
+to_lower_ascii :: proc(b: u8) -> u8 {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+is_ascii_digit :: proc(b: u8) -> bool {
+	return b >= '0' && b <= '9'
+}
+
+natural_less :: proc(a, b: string) -> bool {
+	ia := 0
+	ib := 0
+	for ia < len(a) && ib < len(b) {
+		ca := a[ia]
+		cb := b[ib]
+		if is_ascii_digit(ca) && is_ascii_digit(cb) {
+			sa := ia
+			for ia < len(a) && is_ascii_digit(a[ia]) {
+				ia += 1
+			}
+			sb := ib
+			for ib < len(b) && is_ascii_digit(b[ib]) {
+				ib += 1
+			}
+			za := sa
+			for za < ia && a[za] == '0' {
+				za += 1
+			}
+			zb := sb
+			for zb < ib && b[zb] == '0' {
+				zb += 1
+			}
+			len_a := ia - za
+			len_b := ib - zb
+			if len_a != len_b {
+				return len_a < len_b
+			}
+			for k := 0; k < len_a; k += 1 {
+				if a[za + k] != b[zb + k] {
+					return a[za + k] < b[zb + k]
+				}
+			}
+		} else {
+			la := to_lower_ascii(ca)
+			lb := to_lower_ascii(cb)
+			if la != lb {
+				return la < lb
+			}
+			ia += 1
+			ib += 1
+		}
+	}
+	if ia != len(a) || ib != len(b) {
+		return ia == len(a)
+	}
+	return a < b
 }
 
 ensure_column :: proc(db: ^sqlite3.Sqlite3, table: string, column: string, definition: string) -> Scan_Error {
@@ -90,8 +154,11 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 		CREATE TABLE IF NOT EXISTS series (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL UNIQUE,
+			dir_name TEXT NOT NULL DEFAULT '',
 			author TEXT NOT NULL DEFAULT '',
 			cover_path TEXT NOT NULL DEFAULT '',
+			custom_cover_path TEXT NOT NULL DEFAULT '',
+			cover_volume_id INTEGER NOT NULL DEFAULT 0,
 			is_private INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE IF NOT EXISTS volumes (
@@ -101,6 +168,7 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 			author TEXT NOT NULL DEFAULT '',
 			epub_path TEXT NOT NULL UNIQUE,
 			cover_path TEXT NOT NULL DEFAULT '',
+			sort_order INTEGER NOT NULL DEFAULT 0,
 			FOREIGN KEY (series_id) REFERENCES series(id) ON DELETE CASCADE
 		);
 		CREATE INDEX IF NOT EXISTS idx_volumes_series_name ON volumes(series_id, name ASC);
@@ -151,7 +219,16 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 	if err != nil {
 		return err
 	}
+	if col_err := ensure_column(db, "series", "dir_name", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
+		return col_err
+	}
 	if col_err := ensure_column(db, "series", "author", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
+		return col_err
+	}
+	if col_err := ensure_column(db, "series", "custom_cover_path", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
+		return col_err
+	}
+	if col_err := ensure_column(db, "series", "cover_volume_id", "INTEGER NOT NULL DEFAULT 0"); col_err != nil {
 		return col_err
 	}
 	if col_err := ensure_column(db, "series", "is_private", "INTEGER NOT NULL DEFAULT 0"); col_err != nil {
@@ -160,6 +237,86 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 	if col_err := ensure_column(db, "volumes", "author", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
 		return col_err
 	}
+	if col_err := ensure_column(db, "volumes", "sort_order", "INTEGER NOT NULL DEFAULT 0"); col_err != nil {
+		return col_err
+	}
+	if idx_err := sqlite3.exec(db, "CREATE INDEX IF NOT EXISTS idx_volumes_series_order ON volumes(series_id, sort_order ASC, id ASC);"); idx_err != nil {
+		return idx_err
+	}
+	if dir_err := sqlite3.exec(db, "UPDATE series SET dir_name = name WHERE dir_name = '';"); dir_err != nil {
+		return dir_err
+	}
+	if bf_err := backfill_volume_sort_order(db); bf_err != nil {
+		return bf_err
+	}
+	return nil
+}
+
+backfill_volume_sort_order :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
+	series_ids, s_err := sqlite3.query_all(
+		db,
+		i64,
+		"SELECT DISTINCT series_id FROM volumes WHERE sort_order <= 0;",
+	)
+	if s_err != nil {
+		return s_err
+	}
+	defer delete(series_ids)
+
+	Vol_Row :: struct {
+		id:         i64,
+		name:       string,
+		sort_order: i64,
+	}
+
+	for sid in series_ids {
+		max_order, _, m_err := sqlite3.query_one(
+			db,
+			i64,
+			"SELECT COALESCE(MAX(sort_order), 0) FROM volumes WHERE series_id = ?1;",
+			sid,
+		)
+		if m_err != nil {
+			return m_err
+		}
+
+		zero_vols, v_err := sqlite3.query_all(
+			db,
+			Vol_Row,
+			"SELECT id, name, sort_order FROM volumes WHERE series_id = ?1 AND sort_order <= 0;",
+			sid,
+		)
+		if v_err != nil {
+			return v_err
+		}
+
+		slice.sort_by(zero_vols, proc(a, b: Vol_Row) -> bool {
+			if a.name != b.name {
+				return natural_less(a.name, b.name)
+			}
+			return a.id < b.id
+		})
+
+		next_order := max_order + 1
+		update_err: Scan_Error = nil
+		for v in zero_vols {
+			if u_err := sqlite3.exec(db, "UPDATE volumes SET sort_order = ?1 WHERE id = ?2;", next_order, v.id); u_err != nil {
+				update_err = u_err
+				break
+			}
+			next_order += 1
+		}
+
+		for v in zero_vols {
+			delete(v.name)
+		}
+		delete(zero_vols)
+
+		if update_err != nil {
+			return update_err
+		}
+	}
+
 	return nil
 }
 
@@ -324,42 +481,139 @@ extract_epub_info :: proc(epub_path: string, covers_dir: string, allocator := co
 }
 
 upsert_series :: proc(db: ^sqlite3.Sqlite3, series_name: string) -> (series_id: i64, err: Scan_Error) {
-	ins_err := sqlite3.exec(db, "INSERT OR IGNORE INTO series (name) VALUES (?1);", series_name)
+	id, found, q_err := sqlite3.query_one(db, i64, "SELECT id FROM series WHERE dir_name = ?1;", series_name)
+	if q_err != nil {
+		return 0, q_err
+	}
+	if found {
+		return id, nil
+	}
+
+	id2, found2, q2_err := sqlite3.query_one(db, i64, "SELECT id FROM series WHERE name = ?1;", series_name)
+	if q2_err != nil {
+		return 0, q2_err
+	}
+	if found2 {
+		_ = sqlite3.exec(db, "UPDATE series SET dir_name = ?1 WHERE id = ?2 AND dir_name = '';", series_name, id2)
+		return id2, nil
+	}
+
+	ins_err := sqlite3.exec(db, "INSERT OR IGNORE INTO series (name, dir_name) VALUES (?1, ?1);", series_name)
 	if ins_err != nil {
 		return 0, ins_err
 	}
 
-	id, found, q_err := sqlite3.query_one(db, i64, "SELECT id FROM series WHERE name = ?1;", series_name)
-	if q_err != nil {
-		return 0, q_err
+	id3, found3, q3_err := sqlite3.query_one(db, i64, "SELECT id FROM series WHERE dir_name = ?1 OR name = ?1 LIMIT 1;", series_name)
+	if q3_err != nil {
+		return 0, q3_err
 	}
-	if !found {
+	if !found3 {
 		return 0, sqlite3.Error(sqlite3.Result_Code.NOTFOUND)
 	}
-	return id, nil
+	return id3, nil
+}
+
+remove_cover_if_unused :: proc(db: ^sqlite3.Sqlite3, cover_path: string) -> Scan_Error {
+	if len(cover_path) == 0 {
+		return nil
+	}
+	_, used_vol, v_err := sqlite3.query_one(db, i64, "SELECT id FROM volumes WHERE cover_path = ?1 LIMIT 1;", cover_path)
+	if v_err != nil {
+		return v_err
+	}
+	if used_vol {
+		return nil
+	}
+	_, used_series, s_err := sqlite3.query_one(
+		db,
+		i64,
+		"SELECT id FROM series WHERE custom_cover_path = ?1 LIMIT 1;",
+		cover_path,
+	)
+	if s_err != nil {
+		return s_err
+	}
+	if !used_series {
+		_ = os.remove(cover_path)
+	}
+	return nil
 }
 
 update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Error {
-	latest_cover, found_cover, q_err := sqlite3.query_one(
+	Cover_Pref :: struct {
+		custom_cover_path: string,
+		cover_volume_id:   i64,
+	}
+
+	pref, has_pref, pref_err := sqlite3.query_one(
 		db,
-		string,
-		"SELECT cover_path FROM volumes WHERE series_id = ?1 AND cover_path != '' ORDER BY name DESC LIMIT 1;",
+		Cover_Pref,
+		"SELECT custom_cover_path, cover_volume_id FROM series WHERE id = ?1;",
 		series_id,
 	)
-	if q_err != nil {
-		return q_err
+	if pref_err != nil {
+		return pref_err
 	}
-	defer delete(latest_cover)
+	defer delete(pref.custom_cover_path)
 
-	cover_val := latest_cover if found_cover else ""
-	if u_err := sqlite3.exec(db, "UPDATE series SET cover_path = ?1 WHERE id = ?2;", cover_val, series_id); u_err != nil {
+	chosen_cover := ""
+	chosen_cover_owned := false
+	defer if chosen_cover_owned {
+		delete(chosen_cover)
+	}
+
+	if has_pref && len(pref.custom_cover_path) > 0 && os.exists(pref.custom_cover_path) {
+		chosen_cover = pref.custom_cover_path
+	} else {
+		if has_pref && len(pref.custom_cover_path) > 0 {
+			_ = sqlite3.exec(db, "UPDATE series SET custom_cover_path = '' WHERE id = ?1;", series_id)
+		}
+		if has_pref && pref.cover_volume_id > 0 {
+			vol_cover, found_vc, vc_err := sqlite3.query_one(
+				db,
+				string,
+				"SELECT cover_path FROM volumes WHERE id = ?1 AND series_id = ?2 AND cover_path != '';",
+				pref.cover_volume_id,
+				series_id,
+			)
+			if vc_err != nil {
+				return vc_err
+			}
+			if found_vc && len(vol_cover) > 0 {
+				chosen_cover = vol_cover
+				chosen_cover_owned = true
+			} else {
+				delete(vol_cover)
+				_ = sqlite3.exec(db, "UPDATE series SET cover_volume_id = 0 WHERE id = ?1;", series_id)
+			}
+		}
+		if len(chosen_cover) == 0 {
+			latest_cover, found_cover, q_err := sqlite3.query_one(
+				db,
+				string,
+				"SELECT cover_path FROM volumes WHERE series_id = ?1 AND cover_path != '' ORDER BY sort_order DESC, id DESC LIMIT 1;",
+				series_id,
+			)
+			if q_err != nil {
+				return q_err
+			}
+			if found_cover {
+				chosen_cover = latest_cover
+				chosen_cover_owned = true
+			} else {
+				delete(latest_cover)
+			}
+		}
+	}
+
+	if u_err := sqlite3.exec(db, "UPDATE series SET cover_path = ?1 WHERE id = ?2;", chosen_cover, series_id); u_err != nil {
 		return u_err
 	}
 
 	latest_author, found_author, a_err := sqlite3.query_one(
 		db,
 		string,
-		"SELECT author FROM volumes WHERE series_id = ?1 AND author != '' ORDER BY name DESC LIMIT 1;",
+		"SELECT author FROM volumes WHERE series_id = ?1 AND author != '' ORDER BY sort_order DESC, id DESC LIMIT 1;",
 		series_id,
 	)
 	if a_err != nil {
@@ -375,7 +629,20 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 	return nil
 }
 
-index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epub_path: string, covers_dir: string) -> (added: bool, err: Scan_Error) {
+next_volume_sort_order :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> (i64, Scan_Error) {
+	max_order, _, m_err := sqlite3.query_one(
+		db,
+		i64,
+		"SELECT COALESCE(MAX(sort_order), 0) FROM volumes WHERE series_id = ?1;",
+		series_id,
+	)
+	if m_err != nil {
+		return 0, m_err
+	}
+	return max_order + 1, nil
+}
+
+index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epub_path: string, covers_dir: string, sort_order: i64 = 0) -> (added: bool, err: Scan_Error) {
 	Existing_Row :: struct {
 		id:         i64,
 		cover_path: string,
@@ -405,6 +672,15 @@ index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epu
 		return false, nil
 	}
 
+	order_val := sort_order
+	if order_val <= 0 {
+		next_ord, ord_err := next_volume_sort_order(db, series_id)
+		if ord_err != nil {
+			return false, ord_err
+		}
+		order_val = next_ord
+	}
+
 	cover_path, author, ok, cov_err := extract_epub_info(epub_path, covers_dir)
 	if cov_err != nil || !ok {
 		log.warnf("skipping %s: %v", epub_path, cov_err)
@@ -415,12 +691,13 @@ index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epu
 
 	ins_err := sqlite3.exec(
 		db,
-		"INSERT INTO volumes (series_id, name, author, epub_path, cover_path) VALUES (?1, ?2, ?3, ?4, ?5);",
+		"INSERT INTO volumes (series_id, name, author, epub_path, cover_path, sort_order) VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
 		series_id,
 		vol_name,
 		author,
 		epub_path,
 		cover_path,
+		order_val,
 	)
 	if ins_err != nil {
 		if len(cover_path) > 0 {
@@ -456,7 +733,7 @@ scan_series_dir :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, series_name
 	}
 
 	slice.sort_by(epub_files[:], proc(a, b: string) -> bool {
-		return os.stem(a) < os.stem(b)
+		return natural_less(os.stem(a), os.stem(b))
 	})
 
 	series_id, s_err := upsert_series(db, series_name)
@@ -571,17 +848,8 @@ prune_removed_volumes :: proc(db: ^sqlite3.Sqlite3, found_epubs: map[string]stru
 			return del_err
 		}
 		if len(v.cover_path) > 0 {
-			_, still_used, c_err := sqlite3.query_one(
-				db,
-				i64,
-				"SELECT id FROM volumes WHERE cover_path = ?1 LIMIT 1;",
-				v.cover_path,
-			)
-			if c_err != nil {
+			if c_err := remove_cover_if_unused(db, v.cover_path); c_err != nil {
 				return c_err
-			}
-			if !still_used {
-				_ = os.remove(v.cover_path)
 			}
 		}
 	}
@@ -636,11 +904,30 @@ scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir 
 		}
 	}
 
+	orphan_covers, oc_err := sqlite3.query_all(
+		db,
+		string,
+		"SELECT custom_cover_path FROM series WHERE custom_cover_path != '' AND NOT EXISTS (SELECT 1 FROM volumes WHERE volumes.series_id = series.id);",
+	)
+	if oc_err != nil {
+		return total_added, oc_err
+	}
+	defer {
+		for p in orphan_covers {
+			delete(p)
+		}
+		delete(orphan_covers)
+	}
+
 	if clean_err := sqlite3.exec(
 		db,
 		"DELETE FROM series WHERE NOT EXISTS (SELECT 1 FROM volumes WHERE volumes.series_id = series.id);",
 	); clean_err != nil {
 		return total_added, clean_err
+	}
+
+	for p in orphan_covers {
+		_ = remove_cover_if_unused(db, p)
 	}
 
 	return total_added, nil
@@ -719,7 +1006,7 @@ load_series :: proc(db: ^sqlite3.Sqlite3, allocator := context.allocator) -> (se
 		vols, v_err := sqlite3.query_all(
 			db,
 			Volume,
-			"SELECT id, series_id, name, author, epub_path, cover_path FROM volumes WHERE series_id = ?1 ORDER BY name ASC;",
+			"SELECT id, series_id, name, author, epub_path, cover_path, sort_order FROM volumes WHERE series_id = ?1 ORDER BY sort_order ASC, id ASC;",
 			s.id,
 			allocator = allocator,
 		)
@@ -737,7 +1024,7 @@ get_series :: proc(db: ^sqlite3.Sqlite3, id: i64, allocator := context.allocator
 	s, s_found, s_err := sqlite3.query_one(
 		db,
 		Series,
-		"SELECT id, name, author, cover_path, is_private FROM series WHERE id = ?1;",
+		"SELECT id, name, dir_name, author, cover_path, custom_cover_path, cover_volume_id, is_private FROM series WHERE id = ?1;",
 		id,
 		allocator = allocator,
 	)
@@ -751,7 +1038,7 @@ get_series :: proc(db: ^sqlite3.Sqlite3, id: i64, allocator := context.allocator
 	vols, v_err := sqlite3.query_all(
 		db,
 		Volume,
-		"SELECT id, series_id, name, author, epub_path, cover_path FROM volumes WHERE series_id = ?1 ORDER BY name ASC;",
+		"SELECT id, series_id, name, author, epub_path, cover_path, sort_order FROM volumes WHERE series_id = ?1 ORDER BY sort_order ASC, id ASC;",
 		s.id,
 		allocator = allocator,
 	)
@@ -799,8 +1086,10 @@ destroy_series :: proc(s: Series, allocator := context.allocator) {
 	}
 	delete(s.volumes, allocator)
 	delete(s.name, allocator)
+	delete(s.dir_name, allocator)
 	delete(s.author, allocator)
 	delete(s.cover_path, allocator)
+	delete(s.custom_cover_path, allocator)
 }
 
 destroy_series_list :: proc(series_list: []Series, allocator := context.allocator) {
