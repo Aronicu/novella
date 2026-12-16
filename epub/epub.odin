@@ -244,12 +244,19 @@ read_spine_item :: proc(book: ^Book, spine_index: int, allocator := context.allo
 // Read the raw bytes of the book's cover image and return its MIME media-type.
 // Caller owns the returned byte slice (the `media_type` string borrows from `book`).
 read_cover :: proc(book: ^Book, allocator := context.allocator) -> (data: []u8, media_type: string, err: Error) {
-	item, ok := cover_item(book)
-	if !ok {
-		return nil, "", Epub_Error.Cover_Not_Found
+	if item, ok := cover_item(book); ok {
+		bytes := read_manifest_item(book, item, allocator) or_return
+		mime := item.media_type
+		if len(mime) == 0 {
+			mime = book.cover_media_type
+		}
+		return bytes, mime, nil
 	}
-	bytes := read_manifest_item(book, item, allocator) or_return
-	return bytes, item.media_type, nil
+	if len(book.cover_archive_path) > 0 {
+		bytes := read_archive_entry(&book.archive, book.cover_archive_path, allocator) or_return
+		return bytes, book.cover_media_type, nil
+	}
+	return nil, "", Epub_Error.Cover_Not_Found
 }
 
 // List all member paths in the underlying ZIP archive. Caller owns the slice and each string.

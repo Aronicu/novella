@@ -612,3 +612,94 @@ test_real_corpus_if_present :: proc(t: ^testing.T) {
 
 	testing.expect(t, tested > 0)
 }
+
+@(test)
+test_cover_fallback_manifest_and_archive :: proc(t: ^testing.T) {
+	container_xml :: `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`
+
+	cover_bytes :: "\xFF\xD8\xFF\xE0REALCOVER"
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	defer mem.tracking_allocator_destroy(&track)
+	alloc := mem.tracking_allocator(&track)
+
+	opf_manifest_filename :: `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Manifest Filename Cover</dc:title>
+    <dc:identifier id="uid">id-1</dc:identifier>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+    <item id="Cover.jpg" href="Images/Cover.jpg" media-type="image/jpeg"/>
+  </manifest>
+  <spine><itemref idref="cover"/></spine>
+</package>`
+
+	epub1 := build_test_zip(t, {
+		{"mimetype", "application/epub+zip", .Store},
+		{"META-INF/container.xml", container_xml, .Deflate},
+		{"OEBPS/content.opf", opf_manifest_filename, .Deflate},
+		{"OEBPS/Text/cover.xhtml", "<html/>", .Deflate},
+		{"OEBPS/Images/Cover.jpg", cover_bytes, .Store},
+	})
+	defer delete(epub1)
+
+	b1, e1 := open(epub1, allocator = alloc)
+	testing.expect_value(t, e1, nil)
+	c1_item, c1_ok := cover_item(&b1)
+	testing.expect(t, c1_ok)
+	testing.expect_value(t, c1_item.path, "OEBPS/Images/Cover.jpg")
+	c1_data, c1_mime, c1_err := read_cover(&b1, alloc)
+	testing.expect_value(t, c1_err, nil)
+	testing.expect_value(t, c1_mime, "image/jpeg")
+	testing.expect_value(t, string(c1_data), cover_bytes)
+	delete(c1_data, alloc)
+	close(&b1)
+
+	opf_unlisted_cover :: `<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:title>Archive Only Cover</dc:title>
+    <dc:identifier id="uid">id-2</dc:identifier>
+    <dc:language>en</dc:language>
+    <meta name="cover" content="cover"/>
+  </metadata>
+  <manifest>
+    <item id="cover" href="Text/cover.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine><itemref idref="cover"/></spine>
+</package>`
+
+	epub2 := build_test_zip(t, {
+		{"mimetype", "application/epub+zip", .Store},
+		{"META-INF/container.xml", container_xml, .Deflate},
+		{"OEBPS/content.opf", opf_unlisted_cover, .Deflate},
+		{"OEBPS/Text/cover.xhtml", "<html/>", .Deflate},
+		{"__MACOSX/OEBPS/Images/Cover.jpg", "JUNK", .Store},
+		{"OEBPS/Images/Cover.jpg", cover_bytes, .Store},
+	})
+	defer delete(epub2)
+
+	b2, e2 := open(epub2, allocator = alloc)
+	testing.expect_value(t, e2, nil)
+	_, c2_has_item := cover_item(&b2)
+	testing.expect(t, !c2_has_item)
+	testing.expect_value(t, b2.cover_archive_path, "OEBPS/Images/Cover.jpg")
+	c2_data, c2_mime, c2_err := read_cover(&b2, alloc)
+	testing.expect_value(t, c2_err, nil)
+	testing.expect_value(t, c2_mime, "image/jpeg")
+	testing.expect_value(t, string(c2_data), cover_bytes)
+	delete(c2_data, alloc)
+	close(&b2)
+
+	testing.expect_value(t, len(track.allocation_map), 0)
+	testing.expect_value(t, len(track.bad_free_array), 0)
+}

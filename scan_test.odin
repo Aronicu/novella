@@ -395,3 +395,64 @@ test_scan_removes_deleted_books_and_series :: proc(t: ^testing.T) {
 	defer destroy_series_list(list3)
 	testing.expect_value(t, len(list3), 0)
 }
+
+@(test)
+test_scan_cover_fallback_and_backfill :: proc(t: ^testing.T) {
+	lib_dir := ".test_cover_fallback_lib"
+	series_dir := ".test_cover_fallback_lib/Campfire Cooking"
+	covers_dir := ".test_cover_fallback_covers"
+
+	_ = os.remove_all(lib_dir)
+	_ = os.remove_all(covers_dir)
+	defer os.remove_all(lib_dir)
+	defer os.remove_all(covers_dir)
+
+	testing.expect_value(t, os.make_directory_all(series_dir), nil)
+
+	src_paths := [4]string{
+		"library/Campfire Cooking in Another World/Campfire Cooking in Another World with My Absurd Skill Volume-02 Premium Ver.epub",
+		"library/Campfire Cooking in Another World/Campfire Cooking in Another World with My Absurd Skill Volume-11 Premium.epub",
+		"library/Campfire Cooking in Another World/Campfire Cooking in Another World with My Absurd Skill Volume-12 Premium.epub",
+		"library/Campfire Cooking in Another World/Campfire Cooking in Another World with My Absurd Skill Volume-13 Premium.epub",
+	}
+	dst_names := [4]string{
+		".test_cover_fallback_lib/Campfire Cooking/Vol 02.epub",
+		".test_cover_fallback_lib/Campfire Cooking/Vol 11.epub",
+		".test_cover_fallback_lib/Campfire Cooking/Vol 12.epub",
+		".test_cover_fallback_lib/Campfire Cooking/Vol 13.epub",
+	}
+
+	for i in 0 ..< len(src_paths) {
+		bytes, r_err := os.read_entire_file_from_path(src_paths[i], context.allocator)
+		testing.expect_value(t, r_err, nil)
+		w_err := os.write_entire_file(dst_names[i], bytes)
+		delete(bytes)
+		testing.expect_value(t, w_err, nil)
+	}
+
+	db, db_err := sqlite3.open(":memory:")
+	testing.expect_value(t, db_err, nil)
+	defer sqlite3.close(db)
+
+	testing.expect_value(t, init_db(db), nil)
+	testing.expect_value(t, sqlite3.exec(db, "INSERT INTO series (name, cover_path) VALUES ('Campfire Cooking', '');"), nil)
+	testing.expect_value(t, sqlite3.exec(db, "INSERT INTO volumes (series_id, name, epub_path, cover_path) VALUES (1, 'Vol 02', '.test_cover_fallback_lib/Campfire Cooking/Vol 02.epub', '');"), nil)
+
+	added, scan_err := scan_library(db, lib_dir, covers_dir)
+	testing.expect_value(t, scan_err, nil)
+	testing.expect_value(t, added, 3)
+
+	series_list, l_err := load_series(db)
+	testing.expect_value(t, l_err, nil)
+	defer destroy_series_list(series_list)
+
+	testing.expect_value(t, len(series_list), 1)
+	testing.expect_value(t, len(series_list[0].volumes), 4)
+	testing.expect(t, len(series_list[0].cover_path) > 0)
+	testing.expect(t, os.exists(series_list[0].cover_path))
+
+	for v in series_list[0].volumes {
+		testing.expect(t, len(v.cover_path) > 0)
+		testing.expect(t, os.exists(v.cover_path))
+	}
+}

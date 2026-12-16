@@ -283,6 +283,8 @@ extract_epub_info :: proc(epub_path: string, covers_dir: string, allocator := co
 	item_path := ""
 	if item, has_item := epub.cover_item(&book); has_item {
 		item_path = item.path
+	} else {
+		item_path = book.cover_archive_path
 	}
 
 	ext := cover_extension(media_type, cover_data, item_path)
@@ -370,11 +372,32 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 }
 
 index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epub_path: string, covers_dir: string) -> (added: bool, err: Scan_Error) {
-	_, exists, q_err := sqlite3.query_one(db, i64, "SELECT id FROM volumes WHERE epub_path = ?1;", epub_path)
+	Existing_Row :: struct {
+		id:         i64,
+		cover_path: string,
+	}
+	existing, exists, q_err := sqlite3.query_one(db, Existing_Row, "SELECT id, cover_path FROM volumes WHERE epub_path = ?1;", epub_path)
 	if q_err != nil {
 		return false, q_err
 	}
 	if exists {
+		defer delete(existing.cover_path)
+		if len(existing.cover_path) > 0 && os.exists(existing.cover_path) {
+			return false, nil
+		}
+		cover_path, author, ok, cov_err := extract_epub_info(epub_path, covers_dir)
+		if cov_err != nil || !ok {
+			log.warnf("skipping cover refresh for %s: %v", epub_path, cov_err)
+			return false, nil
+		}
+		defer delete(cover_path)
+		defer delete(author)
+		if len(cover_path) > 0 {
+			if u_err := sqlite3.exec(db, "UPDATE volumes SET cover_path = ?1 WHERE id = ?2;", cover_path, existing.id); u_err != nil {
+				_ = os.remove(cover_path)
+				return false, u_err
+			}
+		}
 		return false, nil
 	}
 

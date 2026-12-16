@@ -72,6 +72,17 @@ parse_package_document :: proc(book: ^Book, warnings: ^[dynamic]Warning) -> (gui
 
 	// Resolve cover image manifest index.
 	book.cover_manifest_index = resolve_cover_index(book, guide_landmarks[:])
+	if book.cover_manifest_index >= 0 {
+		item := book.manifest[book.cover_manifest_index]
+		if len(item.media_type) == 0 {
+			mime := image_media_type_from_path(item.path)
+			if len(mime) > 0 {
+				book.cover_media_type = strings.clone(mime, book.allocator)
+			}
+		}
+	} else {
+		resolve_cover_archive_fallback(book)
+	}
 
 	return guide_landmarks, nil
 }
@@ -556,10 +567,60 @@ parse_opf_guide :: proc(book: ^Book, doc: ^xml.Document, guide_id: xml.Element_I
 	}
 }
 
+is_image_media_type :: proc(media_type: string) -> bool {
+	return strings.has_prefix(strings.to_lower(media_type, context.temp_allocator), "image/")
+}
+
+image_media_type_from_path :: proc(path: string) -> string {
+	ext := strings.to_lower(slashpath.ext(path), context.temp_allocator)
+	switch ext {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".png":
+		return "image/png"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".svg":
+		return "image/svg+xml"
+	}
+	return ""
+}
+
+is_image_manifest_item :: proc(item: Manifest_Item) -> bool {
+	return is_image_media_type(item.media_type) || len(image_media_type_from_path(item.path)) > 0
+}
+
+strip_path_ext :: proc(name: string) -> string {
+	ext := slashpath.ext(name)
+	if len(ext) > 0 && len(ext) < len(name) {
+		return name[:len(name) - len(ext)]
+	}
+	return name
+}
+
+is_cover_stem :: proc(stem: string) -> bool {
+	lower := strings.to_lower(stem, context.temp_allocator)
+	switch lower {
+	case "cover", "cover-image", "cover_image", "coverimage", "frontcover", "front-cover", "front_cover":
+		return true
+	}
+	return false
+}
+
+archive_has_entry :: proc(a: ^archive.Archive, path: string) -> bool {
+	if len(path) == 0 {
+		return false
+	}
+	_, err := archive.find(a, path)
+	return err == nil
+}
+
 resolve_cover_index :: proc(book: ^Book, guide_landmarks: []Landmark) -> int {
 	// 1. EPUB 3 standard: manifest item with `cover-image` property.
 	for item, idx in book.manifest {
-		if has_property(item.properties, "cover-image") {
+		if has_property(item.properties, "cover-image") && archive_has_entry(&book.archive, item.path) {
 			return idx
 		}
 	}
@@ -567,19 +628,25 @@ resolve_cover_index :: proc(book: ^Book, guide_landmarks: []Landmark) -> int {
 	// 2. EPUB 2 standard: <meta name="cover" content="manifest-id-or-href"/>
 	if len(book.metadata.cover_id) > 0 {
 		if idx, ok := book.manifest_by_id[book.metadata.cover_id]; ok {
-			return idx
+			item := book.manifest[idx]
+			if is_image_manifest_item(item) && archive_has_entry(&book.archive, item.path) {
+				return idx
+			}
 		}
 		// Some EPUBs put an href instead of an id in <meta name="cover">.
 		resolved, frag := resolve_href(book.package_path, book.metadata.cover_id, context.temp_allocator)
 		_ = frag
 		if idx, ok := book.manifest_by_path[resolved]; ok {
-			return idx
+			item := book.manifest[idx]
+			if is_image_manifest_item(item) && archive_has_entry(&book.archive, item.path) {
+				return idx
+			}
 		}
 	}
 
 	// 3. Heuristic fallback: manifest item named "cover-image" or "cover" with an image media-type.
 	for item, idx in book.manifest {
-		if strings.has_prefix(item.media_type, "image/") {
+		if strings.has_prefix(item.media_type, "image/") && archive_has_entry(&book.archive, item.path) {
 			lower_id := strings.to_lower(item.id, context.temp_allocator)
 			if lower_id == "cover-image" || lower_id == "cover" || lower_id == "cover_image" {
 				return idx
@@ -591,14 +658,65 @@ resolve_cover_index :: proc(book: ^Book, guide_landmarks: []Landmark) -> int {
 	for lm in guide_landmarks {
 		if strings.equal_fold(lm.type, "cover") {
 			if idx, ok := book.manifest_by_path[lm.path]; ok {
-				if strings.has_prefix(book.manifest[idx].media_type, "image/") {
+				item := book.manifest[idx]
+				if strings.has_prefix(item.media_type, "image/") && archive_has_entry(&book.archive, item.path) {
 					return idx
 				}
 			}
 		}
 	}
 
+	for item, idx in book.manifest {
+		if !is_image_manifest_item(item) || !archive_has_entry(&book.archive, item.path) {
+			continue
+		}
+		base := slashpath.base(item.path)
+		if is_cover_stem(strip_path_ext(base)) || is_cover_stem(strip_path_ext(item.id)) {
+			return idx
+		}
+	}
+
 	return -1
+}
+
+resolve_cover_archive_fallback :: proc(book: ^Book) {
+	it := archive.iterator_create(&book.archive)
+	defer archive.iterator_destroy(&it)
+
+	for fi in archive.iterate(&it) {
+		if len(fi.path) == 0 || strings.has_suffix(fi.path, "/") {
+			continue
+		}
+		norm := normalize_archive_path(fi.path, context.temp_allocator)
+		if len(norm) == 0 {
+			continue
+		}
+		lower_norm := strings.to_lower(norm, context.temp_allocator)
+		if strings.has_prefix(lower_norm, "__macosx/") {
+			continue
+		}
+		base := slashpath.base(norm)
+		if strings.has_prefix(base, ".") {
+			continue
+		}
+		media_type := image_media_type_from_path(base)
+		if len(media_type) == 0 {
+			continue
+		}
+		if !is_cover_stem(strip_path_ext(base)) {
+			continue
+		}
+		if idx, ok := book.manifest_by_path[norm]; ok {
+			book.cover_manifest_index = idx
+			if len(book.manifest[idx].media_type) == 0 {
+				book.cover_media_type = strings.clone(media_type, book.allocator)
+			}
+			return
+		}
+		book.cover_archive_path = strings.clone(fi.path, book.allocator)
+		book.cover_media_type = strings.clone(media_type, book.allocator)
+		return
+	}
 }
 
 append_nonempty_text :: proc(dst: ^[dynamic]string, doc: ^xml.Document, elem_id: xml.Element_ID, allocator := context.allocator) {

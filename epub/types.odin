@@ -238,5 +238,7 @@ Book :: struct {
 	encrypted_by_path:          map[string]int,
 
 	cover_manifest_index:       int,
+	cover_archive_path:         string,
+	cover_media_type:           string,
 	warnings:                   []Warning,
 }
