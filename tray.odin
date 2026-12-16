@@ -2,6 +2,7 @@ package main
 
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:thread"
@@ -28,6 +29,13 @@ STOP_TIMEOUT_MS :: 3000
 NIIF_INFO :: 0x00000001
 NIIF_WARNING :: 0x00000002
 NIIF_ERROR :: 0x00000003
+
+TRAY_DOT_ONLINE_R :: 38
+TRAY_DOT_ONLINE_G :: 154
+TRAY_DOT_ONLINE_B :: 255
+TRAY_DOT_OFFLINE_R :: 249
+TRAY_DOT_OFFLINE_G :: 115
+TRAY_DOT_OFFLINE_B :: 22
 
 JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS :: 9
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE :: 0x00002000
@@ -128,10 +136,15 @@ Tray_State :: struct {
 	hinstance:           win.HINSTANCE,
 	hwnd:                win.HWND,
 	props_hwnd:          win.HWND,
-	icon:                win.HICON,
-	icon_small:          win.HICON,
-	owns_icon:           bool,
-	owns_icon_small:     bool,
+	icon:                   win.HICON,
+	icon_small:             win.HICON,
+	owns_icon:              bool,
+	owns_icon_small:        bool,
+	tray_icon_online:       win.HICON,
+	tray_icon_offline:      win.HICON,
+	owns_tray_icon_online:  bool,
+	owns_tray_icon_offline: bool,
+	tray_icon_is_online:    bool,
 	job:                 win.HANDLE,
 	wm_taskbar_created:  win.UINT,
 	wm_activate:         win.UINT,
@@ -211,27 +224,231 @@ load_app_icon :: proc(hinstance: win.HINSTANCE, exe_dir: string, cx: win.INT, cy
 	return win.LoadIconW(nil, cast(win.LPCWSTR)win._IDI_APPLICATION), false
 }
 
+blend_channel :: proc(dst: f64, src: f64, alpha: f64) -> f64 {
+	return dst * (1.0 - alpha) + src * alpha
+}
+
+composite_dot_pixel :: proc(pixel: u32, dist: f64, outer_r: f64, inner_r: f64, dot_r: u8, dot_g: u8, dot_b: u8) -> u32 {
+	ring_cov := clamp(outer_r + 0.5 - dist, 0.0, 1.0)
+	if ring_cov <= 0.0 {
+		return pixel
+	}
+
+	dst_b := f64(pixel & 0xFF) / 255.0
+	dst_g := f64((pixel >> 8) & 0xFF) / 255.0
+	dst_r := f64((pixel >> 16) & 0xFF) / 255.0
+	dst_a := f64((pixel >> 24) & 0xFF) / 255.0
+
+	dot_cov := clamp(inner_r + 0.5 - dist, 0.0, 1.0)
+
+	ring_r := 14.0 / 255.0
+	ring_g := 16.0 / 255.0
+	ring_b := 26.0 / 255.0
+
+	fg_r := blend_channel(ring_r, f64(dot_r) / 255.0, dot_cov)
+	fg_g := blend_channel(ring_g, f64(dot_g) / 255.0, dot_cov)
+	fg_b := blend_channel(ring_b, f64(dot_b) / 255.0, dot_cov)
+
+	out_a := ring_cov + dst_a * (1.0 - ring_cov)
+	if out_a <= 0.0 {
+		return 0
+	}
+
+	out_r := (fg_r * ring_cov + dst_r * dst_a * (1.0 - ring_cov)) / out_a
+	out_g := (fg_g * ring_cov + dst_g * dst_a * (1.0 - ring_cov)) / out_a
+	out_b := (fg_b * ring_cov + dst_b * dst_a * (1.0 - ring_cov)) / out_a
+
+	rb := u32(clamp(out_r * 255.0 + 0.5, 0.0, 255.0))
+	gb := u32(clamp(out_g * 255.0 + 0.5, 0.0, 255.0))
+	bb := u32(clamp(out_b * 255.0 + 0.5, 0.0, 255.0))
+	ab := u32(clamp(out_a * 255.0 + 0.5, 0.0, 255.0))
+	return (ab << 24) | (rb << 16) | (gb << 8) | bb
+}
+
+create_badged_tray_icon :: proc(base_icon: win.HICON, dot_r: u8, dot_g: u8, dot_b: u8) -> (icon: win.HICON, owned: bool) {
+	if base_icon == nil {
+		return nil, false
+	}
+
+	ii := win.ICONINFOEXW{
+		cbSize = win.DWORD(size_of(win.ICONINFOEXW)),
+	}
+	if !win.GetIconInfoExW(base_icon, &ii) {
+		return nil, false
+	}
+	defer {
+		if ii.hbmColor != nil {
+			_ = win.DeleteObject(win.HGDIOBJ(ii.hbmColor))
+		}
+		if ii.hbmMask != nil {
+			_ = win.DeleteObject(win.HGDIOBJ(ii.hbmMask))
+		}
+	}
+
+	if ii.hbmColor == nil {
+		return nil, false
+	}
+
+	bm: win.BITMAP
+	if win.GetObjectW(win.HANDLE(ii.hbmColor), win.INT(size_of(win.BITMAP)), &bm) == 0 {
+		return nil, false
+	}
+	w := int(bm.bmWidth)
+	h := int(bm.bmHeight)
+	if w <= 0 || h <= 0 {
+		return nil, false
+	}
+
+	hdc := win.GetDC(nil)
+	if hdc == nil {
+		return nil, false
+	}
+	defer win.ReleaseDC(nil, hdc)
+
+	pixels := make([]u32, w * h, context.temp_allocator)
+	bi := win.BITMAPINFO{
+		bmiHeader = win.BITMAPINFOHEADER{
+			biSize        = win.DWORD(size_of(win.BITMAPINFOHEADER)),
+			biWidth       = win.LONG(w),
+			biHeight      = -win.LONG(h),
+			biPlanes      = 1,
+			biBitCount    = 32,
+			biCompression = win.BI_RGB,
+		},
+	}
+	if win.GetDIBits(hdc, ii.hbmColor, 0, win.UINT(h), raw_data(pixels), &bi, win.DIB_RGB_COLORS) != win.INT(h) {
+		return nil, false
+	}
+
+	has_alpha := false
+	for px in pixels {
+		if (px >> 24) != 0 {
+			has_alpha = true
+			break
+		}
+	}
+	if !has_alpha && ii.hbmMask != nil {
+		mask_pixels := make([]u32, w * h, context.temp_allocator)
+		if win.GetDIBits(hdc, ii.hbmMask, 0, win.UINT(h), raw_data(mask_pixels), &bi, win.DIB_RGB_COLORS) == win.INT(h) {
+			for i in 0 ..< len(pixels) {
+				if (mask_pixels[i] & 0x00FFFFFF) == 0 {
+					pixels[i] |= 0xFF000000
+				} else {
+					pixels[i] = 0
+				}
+			}
+		}
+	}
+
+	scale := f64(min(w, h)) / 16.0
+	cx := f64(w) - 4.0 * scale
+	cy := f64(h) - 4.0 * scale
+	outer_r := 3.8 * scale
+	inner_r := 2.7 * scale
+
+	for y in 0 ..< h {
+		dy := (f64(y) + 0.5) - cy
+		for x in 0 ..< w {
+			dx := (f64(x) + 0.5) - cx
+			dist := math.sqrt(dx * dx + dy * dy)
+			idx := y * w + x
+			pixels[idx] = composite_dot_pixel(pixels[idx], dist, outer_r, inner_r, dot_r, dot_g, dot_b)
+		}
+	}
+
+	b5 := win.BITMAPV5HEADER{
+		bV5Size        = win.DWORD(size_of(win.BITMAPV5HEADER)),
+		bV5Width       = win.LONG(w),
+		bV5Height      = -win.LONG(h),
+		bV5Planes      = 1,
+		bV5BitCount    = 32,
+		bV5Compression = win.BI_BITFIELDS,
+		bV5RedMask     = 0x00FF0000,
+		bV5GreenMask   = 0x0000FF00,
+		bV5BlueMask    = 0x000000FF,
+		bV5AlphaMask   = 0xFF000000,
+	}
+	dib_bits: win.PVOID
+	color_bmp := win.CreateDIBSection(hdc, cast(^win.BITMAPINFO)&b5, win.DIB_RGB_COLORS, &dib_bits, nil, 0)
+	if color_bmp == nil || dib_bits == nil {
+		if color_bmp != nil {
+			_ = win.DeleteObject(win.HGDIOBJ(color_bmp))
+		}
+		return nil, false
+	}
+	defer _ = win.DeleteObject(win.HGDIOBJ(color_bmp))
+
+	dst_pixels := ([^]u32)(dib_bits)[:w * h]
+	copy(dst_pixels, pixels)
+
+	mask_stride := ((w + 15) / 16) * 2
+	mask_bytes := make([]u8, mask_stride * h, context.temp_allocator)
+	for y in 0 ..< h {
+		for x in 0 ..< w {
+			if (pixels[y * w + x] >> 24) == 0 {
+				mask_bytes[y * mask_stride + (x >> 3)] |= u8(0x80 >> u32(x & 7))
+			}
+		}
+	}
+	mask_bmp := win.CreateBitmap(win.INT(w), win.INT(h), 1, 1, raw_data(mask_bytes))
+	if mask_bmp == nil {
+		return nil, false
+	}
+	defer _ = win.DeleteObject(win.HGDIOBJ(mask_bmp))
+
+	out_ii := win.ICONINFO{
+		fIcon    = win.TRUE,
+		hbmMask  = mask_bmp,
+		hbmColor = color_bmp,
+	}
+	out_icon := win.CreateIconIndirect(&out_ii)
+	if out_icon == nil {
+		return nil, false
+	}
+	return out_icon, true
+}
+
+tray_current_icon :: proc(state: ^Tray_State) -> win.HICON {
+	if state.status == .Running {
+		if state.tray_icon_online != nil {
+			return state.tray_icon_online
+		}
+	} else {
+		if state.tray_icon_offline != nil {
+			return state.tray_icon_offline
+		}
+	}
+	return state.icon_small if state.icon_small != nil else state.icon
+}
+
 tray_add_icon :: proc(state: ^Tray_State) {
-	tray_icon := state.icon_small if state.icon_small != nil else state.icon
+	state.tray_icon_is_online = state.status == .Running
 	nid := win.NOTIFYICONDATAW{
 		cbSize           = win.DWORD(size_of(win.NOTIFYICONDATAW)),
 		hWnd             = state.hwnd,
 		uID              = TRAY_ICON_ID,
 		uFlags           = win.NIF_MESSAGE | win.NIF_ICON | win.NIF_TIP,
 		uCallbackMessage = WM_TRAY_ICON,
-		hIcon            = tray_icon,
+		hIcon            = tray_current_icon(state),
 	}
 	copy_utf16_fixed(nid.szTip[:], tray_tooltip_text(state))
 	_ = win.Shell_NotifyIconW(win.NIM_ADD, &nid)
 }
 
-tray_update_tooltip :: proc(state: ^Tray_State) {
+tray_update_status :: proc(state: ^Tray_State) {
+	is_online := state.status == .Running
+	flags := win.UINT(win.NIF_TIP)
 	nid := win.NOTIFYICONDATAW{
 		cbSize = win.DWORD(size_of(win.NOTIFYICONDATAW)),
 		hWnd   = state.hwnd,
 		uID    = TRAY_ICON_ID,
-		uFlags = win.NIF_TIP,
 	}
+	if is_online != state.tray_icon_is_online {
+		state.tray_icon_is_online = is_online
+		flags |= win.NIF_ICON
+		nid.hIcon = tray_current_icon(state)
+	}
+	nid.uFlags = flags
 	copy_utf16_fixed(nid.szTip[:], tray_tooltip_text(state))
 	_ = win.Shell_NotifyIconW(win.NIM_MODIFY, &nid)
 }
@@ -366,7 +583,7 @@ start_server_child :: proc(state: ^Tray_State, reset_retries := true) -> bool {
 	if !win.CreatePipe(&stdin_rd, &stdin_wr, &sa, 0) {
 		set_last_error(state, "Failed to create server control pipe.")
 		state.status = .Stopped
-		tray_update_tooltip(state)
+		tray_update_status(state)
 		return false
 	}
 	_ = win.SetHandleInformation(stdin_wr, win.HANDLE_FLAG_INHERIT, 0)
@@ -377,7 +594,7 @@ start_server_child :: proc(state: ^Tray_State, reset_retries := true) -> bool {
 		win.CloseHandle(stdin_wr)
 		set_last_error(state, "Failed to create server output pipe.")
 		state.status = .Stopped
-		tray_update_tooltip(state)
+		tray_update_status(state)
 		return false
 	}
 	_ = win.SetHandleInformation(stdout_rd, win.HANDLE_FLAG_INHERIT, 0)
@@ -420,7 +637,7 @@ start_server_child :: proc(state: ^Tray_State, reset_retries := true) -> bool {
 		win.CloseHandle(stdout_rd)
 		set_last_error(state, "Failed to launch server process.")
 		state.status = .Stopped
-		tray_update_tooltip(state)
+		tray_update_status(state)
 		tray_show_balloon(state, "Novella", "Failed to start server process.", NIIF_ERROR)
 		return false
 	}
@@ -441,7 +658,7 @@ start_server_child :: proc(state: ^Tray_State, reset_retries := true) -> bool {
 	state.child_process = pi.hProcess
 	state.child_stdin_wr = stdin_wr
 	state.status = .Starting
-	tray_update_tooltip(state)
+	tray_update_status(state)
 
 	args := new(Server_Monitor_Args)
 	args.hwnd = state.hwnd
@@ -480,7 +697,7 @@ stop_server_child :: proc(state: ^Tray_State) {
 	}
 
 	state.status = .Stopped
-	tray_update_tooltip(state)
+	tray_update_status(state)
 }
 
 restart_server_child :: proc(state: ^Tray_State) {
@@ -687,7 +904,7 @@ handle_server_event :: proc(state: ^Tray_State, ev: ^Server_Event) {
 		state.ready_at = time.now()
 		state.has_ready_at = true
 		set_last_error(state, "")
-		tray_update_tooltip(state)
+		tray_update_status(state)
 	case .Error_Line:
 		set_last_error(state, ev.message)
 	case .Scan_Ok:
@@ -704,7 +921,7 @@ handle_server_event :: proc(state: ^Tray_State, ev: ^Server_Event) {
 
 		if state.intentional_stop || state.quitting {
 			state.status = .Stopped
-			tray_update_tooltip(state)
+			tray_update_status(state)
 			return
 		}
 
@@ -716,13 +933,13 @@ handle_server_event :: proc(state: ^Tray_State, ev: ^Server_Event) {
 		if state.crash_retries < MAX_CRASH_RETRIES {
 			state.crash_retries += 1
 			state.status = .Retrying
-			tray_update_tooltip(state)
+			tray_update_status(state)
 			_ = win.SetTimer(state.hwnd, TIMER_CRASH_RETRY, CRASH_RETRY_DELAY_MS, nil)
 			return
 		}
 
 		state.status = .Stopped
-		tray_update_tooltip(state)
+		tray_update_status(state)
 		err_msg := state.last_error
 		if len(err_msg) == 0 {
 			err_msg = fmt.tprintf("Server exited unexpectedly (code %d). Check novella.log.", ev.exit_code)
@@ -800,7 +1017,7 @@ tray_apply_new_config :: proc(state: ^Tray_State, new_cfg: Config) {
 	changed := !server_config_equal(state.cfg, new_cfg)
 	destroy_config(&state.cfg)
 	state.cfg = clone_config(new_cfg)
-	tray_update_tooltip(state)
+	tray_update_status(state)
 	if changed && state.status != .Stopped {
 		restart_server_child(state)
 	}
@@ -990,21 +1207,37 @@ run_tray_app :: proc() {
 		return
 	}
 
+	base_tray_icon := app_icon_small if app_icon_small != nil else app_icon
+	tray_icon_online, owns_tray_online := create_badged_tray_icon(base_tray_icon, TRAY_DOT_ONLINE_R, TRAY_DOT_ONLINE_G, TRAY_DOT_ONLINE_B)
+	if tray_icon_online == nil {
+		tray_icon_online = base_tray_icon
+		owns_tray_online = false
+	}
+	tray_icon_offline, owns_tray_offline := create_badged_tray_icon(base_tray_icon, TRAY_DOT_OFFLINE_R, TRAY_DOT_OFFLINE_G, TRAY_DOT_OFFLINE_B)
+	if tray_icon_offline == nil {
+		tray_icon_offline = base_tray_icon
+		owns_tray_offline = false
+	}
+
 	state := Tray_State{
-		hinstance          = hinstance,
-		icon               = app_icon,
-		icon_small         = app_icon_small,
-		owns_icon          = owns_icon,
-		owns_icon_small    = owns_icon_small,
-		job                = create_kill_on_close_job(),
-		wm_taskbar_created = win.RegisterWindowMessageW(win.utf8_to_wstring("TaskbarCreated", context.temp_allocator)),
-		wm_activate        = activate_msg,
-		exe_path           = exe_path,
-		exe_dir            = exe_dir,
-		cfg_path           = cfg_path,
-		log_path           = log_path,
-		cfg                = cfg,
-		status             = .Stopped,
+		hinstance              = hinstance,
+		icon                   = app_icon,
+		icon_small             = app_icon_small,
+		owns_icon              = owns_icon,
+		owns_icon_small        = owns_icon_small,
+		tray_icon_online       = tray_icon_online,
+		tray_icon_offline      = tray_icon_offline,
+		owns_tray_icon_online  = owns_tray_online,
+		owns_tray_icon_offline = owns_tray_offline,
+		job                    = create_kill_on_close_job(),
+		wm_taskbar_created     = win.RegisterWindowMessageW(win.utf8_to_wstring("TaskbarCreated", context.temp_allocator)),
+		wm_activate            = activate_msg,
+		exe_path               = exe_path,
+		exe_dir                = exe_dir,
+		cfg_path               = cfg_path,
+		log_path               = log_path,
+		cfg                    = cfg,
+		status                 = .Stopped,
 	}
 	g_tray_state = &state
 	defer {
@@ -1012,6 +1245,12 @@ run_tray_app :: proc() {
 		tray_remove_icon(&state)
 		if state.job != nil {
 			win.CloseHandle(state.job)
+		}
+		if state.owns_tray_icon_online && state.tray_icon_online != nil {
+			_ = win.DestroyIcon(state.tray_icon_online)
+		}
+		if state.owns_tray_icon_offline && state.tray_icon_offline != nil {
+			_ = win.DestroyIcon(state.tray_icon_offline)
 		}
 		if state.owns_icon && state.icon != nil {
 			_ = win.DestroyIcon(state.icon)
