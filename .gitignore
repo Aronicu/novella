@@ -1,3 +1,5 @@
 library/
 static/covers/
 novella.db
+novella.json
+novella.log
