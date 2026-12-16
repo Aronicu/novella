@@ -1,13 +1,15 @@
 package main
 
-import "core:net"
 import "core:fmt"
 import "core:log"
+import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:terminal"
+import "core:thread"
 import "core:time"
+import win "core:sys/windows"
 import http "core:http/server"
 import "epub"
 import "sqlite3"
@@ -1528,21 +1530,180 @@ sse_patch_signals :: proc(sb: ^strings.Builder, json_payload: string) {
 	strings.write_string(sb, "\n\n")
 }
 
-main :: proc() {
-	context.logger = log.create_console_logger(opt = {.Level, .Terminal_Color})
-	defer log.destroy_console_logger(context.logger)
+Server_Control_Ctx :: struct {
+	server:   ^http.Server,
+	app:      ^App,
+	logger:   log.Logger,
+	out_lock: ^sync.Mutex,
+}
+
+ipc_write_line :: proc(line: string, out_lock: ^sync.Mutex = nil) {
+	if out_lock != nil {
+		sync.mutex_lock(out_lock)
+		defer sync.mutex_unlock(out_lock)
+	}
+	h_out := win.GetStdHandle(win.STD_OUTPUT_HANDLE)
+	if h_out == nil || h_out == win.INVALID_HANDLE_VALUE {
+		return
+	}
+	msg := fmt.tprintf("%s\n", line)
+	data := transmute([]byte)msg
+	written: win.DWORD = 0
+	_ = win.WriteFile(h_out, raw_data(data), win.DWORD(len(data)), &written, nil)
+}
+
+server_control_thread_proc :: proc(ctl: ^Server_Control_Ctx) {
+	context.logger = ctl.logger
+	h_in := win.GetStdHandle(win.STD_INPUT_HANDLE)
+	if h_in == nil || h_in == win.INVALID_HANDLE_VALUE {
+		return
+	}
+
+	line_buf := strings.builder_make()
+	defer strings.builder_destroy(&line_buf)
+
+	read_buf: [256]byte
+	for {
+		bytes_read: win.DWORD = 0
+		ok := win.ReadFile(h_in, &read_buf[0], win.DWORD(len(read_buf)), &bytes_read, nil)
+		if !ok || bytes_read == 0 {
+			log.info("control pipe closed, shutting down server")
+			http.shutdown(ctl.server)
+			return
+		}
+
+		for i in 0 ..< int(bytes_read) {
+			b := read_buf[i]
+			if b == '\r' {
+				continue
+			}
+			if b == '\n' {
+				cmd := strings.trim_space(strings.to_string(line_buf))
+				if cmd == "STOP" {
+					log.info("received stop command, shutting down server")
+					http.shutdown(ctl.server)
+					return
+				}
+				if cmd == "SCAN" {
+					sync.mutex_lock(&ctl.app.mutex)
+					added, scan_err := scan_library(ctl.app.db, ctl.app.library_dir, ctl.app.covers_dir)
+					sync.mutex_unlock(&ctl.app.mutex)
+					if scan_err != nil {
+						log.errorf("tray scan failed: %v", scan_err)
+						ipc_write_line(fmt.tprintf("SCAN_ERR %v", scan_err), ctl.out_lock)
+					} else {
+						log.infof("tray scan complete: %d volume(s) added", added)
+						ipc_write_line(fmt.tprintf("SCAN_OK %d", added), ctl.out_lock)
+					}
+				}
+				strings.builder_reset(&line_buf)
+				free_all(context.temp_allocator)
+			} else {
+				strings.write_byte(&line_buf, b)
+			}
+		}
+	}
+}
+
+init_file_logger :: proc(exe_dir: string) -> (logger: log.Logger, is_file: bool) {
+	log_path := log_file_path(exe_dir, context.temp_allocator)
+	f, err := os.open(log_path, os.O_WRONLY | os.O_CREATE | os.O_APPEND)
+	if err == nil {
+		return log.create_file_logger(f, opt = {.Level, .Date, .Time}), true
+	}
+	return log.create_console_logger(opt = {.Level, .Date, .Time}), false
+}
+
+destroy_app_logger :: proc(logger: log.Logger, is_file: bool) {
+	if is_file {
+		log.destroy_file_logger(logger)
+	} else {
+		log.destroy_console_logger(logger)
+	}
+}
+
+run_scan_mode :: proc() {
+	exe_dir, has_dir := get_exe_dir()
+	defer delete(exe_dir)
+	if has_dir {
+		_ = os.change_directory(exe_dir)
+	} else {
+		exe_dir = strings.clone(".")
+	}
+
+	logger, is_file := init_file_logger(exe_dir)
+	context.logger = logger
+	defer destroy_app_logger(logger, is_file)
+
+	cfg_path := config_file_path(exe_dir, context.temp_allocator)
+	cfg, _ := load_config(cfg_path)
+	defer destroy_config(&cfg)
+
+	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir)
+	defer delete(lib_dir)
+	_ = os.make_directory_all(lib_dir)
 
 	db, db_err := sqlite3.open("novella.db")
-	fmt.assertf(db_err == nil, "db error: %v", db_err)
+	if db_err != nil {
+		log.errorf("db error: %v", db_err)
+		ipc_write_line(fmt.tprintf("SCAN_ERR db error: %v", db_err))
+		os.exit(1)
+	}
 	defer sqlite3.close(db)
 
-	added, scan_err := scan_library(db)
-	fmt.assertf(scan_err == nil, "scan error: %v", scan_err)
+	added, scan_err := scan_library(db, lib_dir, "static/covers")
+	if scan_err != nil {
+		log.errorf("scan error: %v", scan_err)
+		ipc_write_line(fmt.tprintf("SCAN_ERR %v", scan_err))
+		os.exit(1)
+	}
+
+	log.infof("standalone scan complete: %d volume(s) added", added)
+	ipc_write_line(fmt.tprintf("SCAN_OK %d", added))
+}
+
+run_server_mode :: proc() {
+	exe_dir, has_dir := get_exe_dir()
+	defer delete(exe_dir)
+	if has_dir {
+		_ = os.change_directory(exe_dir)
+	} else {
+		exe_dir = strings.clone(".")
+	}
+
+	logger, is_file := init_file_logger(exe_dir)
+	context.logger = logger
+	defer destroy_app_logger(logger, is_file)
+
+	cfg_path := config_file_path(exe_dir, context.temp_allocator)
+	cfg, _ := load_config(cfg_path)
+	defer destroy_config(&cfg)
+
+	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir)
+	defer delete(lib_dir)
+	_ = os.make_directory_all(lib_dir)
+
+	out_lock: sync.Mutex
+
+	db, db_err := sqlite3.open("novella.db")
+	if db_err != nil {
+		log.errorf("db error: %v", db_err)
+		ipc_write_line(fmt.tprintf("ERR Failed to open database: %v", db_err), &out_lock)
+		os.exit(1)
+	}
+	defer sqlite3.close(db)
+
+	added, scan_err := scan_library(db, lib_dir, "static/covers")
+	if scan_err != nil {
+		log.errorf("scan error: %v", scan_err)
+		ipc_write_line(fmt.tprintf("ERR Library scan failed: %v", scan_err), &out_lock)
+		os.exit(1)
+	}
 	log.infof("library scan complete: %d volume(s) added", added)
 
 	app := App{
 		db          = db,
-		library_dir = "library",
+		library_dir = lib_dir,
 		covers_dir  = "static/covers",
 	}
 
@@ -1573,18 +1734,60 @@ main :: proc() {
 		http.respond_dir(ctx, "static", http.route_suffix(ctx))
 	})
 
-	fmt.println("Listening on http://0.0.0.0:3000")
 	s := http.server_make({
-		address = net.IP4_Any,
+		address  = bind_address_to_ip4(cfg.bind_address),
 		handlers = {http.logged, http.router(&r)},
-		port     = 3000,
+		port     = cfg.port,
 	})
+
+	listen_err := http.listen(&s)
+	if listen_err != nil {
+		log.errorf("failed to listen on %s:%d: %v", cfg.bind_address, cfg.port, listen_err)
+		ipc_write_line(fmt.tprintf("ERR Failed to listen on %s:%d (%v)", cfg.bind_address, cfg.port, listen_err), &out_lock)
+		os.exit(1)
+	}
+	defer http.server_destroy(&s)
 
 	terminal.set_termination_handler(proc "contextless" (server: rawptr) -> bool {
 		return http.shutdown_async((^http.Server)(server))
 	}, rawptr(&s))
 	defer terminal.set_termination_handler(nil, nil)
 
-	err := http.listen_and_serve(&s)
-	fmt.assertf(err == nil, "server error: %v", err)
+	log.infof("listening on http://%s:%d", cfg.bind_address, cfg.port)
+
+	ctl := Server_Control_Ctx{
+		server   = &s,
+		app      = &app,
+		logger   = context.logger,
+		out_lock = &out_lock,
+	}
+	h_in := win.GetStdHandle(win.STD_INPUT_HANDLE)
+	if h_in != nil && h_in != win.INVALID_HANDLE_VALUE && win.GetFileType(h_in) == win.FILE_TYPE_PIPE {
+		_ = thread.create_and_start_with_poly_data(&ctl, server_control_thread_proc, self_cleanup = true)
+	}
+
+	ipc_write_line("READY", &out_lock)
+
+	serve_err := http.serve(&s)
+	if serve_err != nil {
+		log.errorf("server error: %v", serve_err)
+		ipc_write_line(fmt.tprintf("ERR Server error: %v", serve_err), &out_lock)
+		os.exit(1)
+	}
+
+	log.info("server stopped cleanly")
+}
+
+main :: proc() {
+	for arg in os.args[1:] {
+		if arg == "--server" {
+			run_server_mode()
+			return
+		}
+		if arg == "--scan" {
+			run_scan_mode()
+			return
+		}
+	}
+	run_tray_app()
 }
