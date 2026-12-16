@@ -569,6 +569,7 @@ list_hearted_series :: proc(db: ^sqlite3.Sqlite3, user_id: i64, allocator := con
 			s.name,
 			s.author,
 			s.cover_path,
+			s.is_private,
 			(SELECT COUNT(*) FROM volumes v WHERE v.series_id = s.id) AS volume_count,
 			(SELECT COUNT(*) FROM user_hearts uh2 WHERE uh2.series_id = s.id) AS heart_count,
 			1 AS hearted

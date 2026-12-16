@@ -362,3 +362,129 @@ test_admin_stats_and_views_rendering :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(user_series, `aria-pressed="true"`))
 	testing.expect(t, strings.contains(user_series, `Hearted`))
 }
+
+@(test)
+test_series_visibility_and_admin_controls :: proc(t: ^testing.T) {
+	db, db_err := sqlite3.open(":memory:")
+	testing.expect_value(t, db_err, nil)
+	defer sqlite3.close(db)
+
+	testing.expect_value(t, init_db(db), nil)
+
+	testing.expect_value(t, sqlite3.exec(db, "INSERT INTO series (name, author) VALUES ('Alpha Public', 'Auth A');"), nil)
+	s1_id := sqlite3.last_insert_rowid(db)
+	testing.expect_value(t, sqlite3.exec(db, "INSERT INTO volumes (series_id, name, epub_path) VALUES (?1, 'Vol 1', 'lib/a1.epub');", s1_id), nil)
+	v1_id := sqlite3.last_insert_rowid(db)
+
+	testing.expect_value(t, sqlite3.exec(db, "INSERT INTO series (name, author) VALUES ('Beta Private', 'Auth B');"), nil)
+	s2_id := sqlite3.last_insert_rowid(db)
+	testing.expect_value(t, sqlite3.exec(db, "INSERT INTO volumes (series_id, name, epub_path) VALUES (?1, 'Vol 1', 'lib/b1.epub');", s2_id), nil)
+	v2_id := sqlite3.last_insert_rowid(db)
+
+	pw_hash, h_err := hash_password("password123")
+	testing.expect_value(t, h_err, nil)
+	defer delete(pw_hash)
+
+	admin_user, a_err := create_user(db, "admin@example.com", "admin", pw_hash)
+	testing.expect_value(t, a_err, nil)
+	defer destroy_user(admin_user)
+
+	member_user, m_err := create_user(db, "member@example.com", "member", pw_hash)
+	testing.expect_value(t, m_err, nil)
+	defer destroy_user(member_user)
+
+	vis_priv, ok_priv := parse_visibility_param("private")
+	testing.expect_value(t, ok_priv, true)
+	testing.expect_value(t, vis_priv, true)
+
+	vis_pub, ok_pub := parse_visibility_param("Public")
+	testing.expect_value(t, ok_pub, true)
+	testing.expect_value(t, vis_pub, false)
+
+	_, ok_bad := parse_visibility_param("unlisted")
+	testing.expect_value(t, ok_bad, false)
+
+	found_missing, err_missing := set_series_visibility(db, 99999, true)
+	testing.expect_value(t, err_missing, nil)
+	testing.expect_value(t, found_missing, false)
+
+	found_set, err_set := set_series_visibility(db, s2_id, true)
+	testing.expect_value(t, err_set, nil)
+	testing.expect_value(t, found_set, true)
+
+	guest_list, gl_err := list_series_for_user(db, 0)
+	testing.expect_value(t, gl_err, nil)
+	defer destroy_series_list(guest_list)
+	testing.expect_value(t, len(guest_list), 1)
+	testing.expect_value(t, guest_list[0].id, s1_id)
+	testing.expect_value(t, guest_list[0].is_private, false)
+
+	member_list, ml_err := list_series_for_user(db, member_user.id)
+	testing.expect_value(t, ml_err, nil)
+	defer destroy_series_list(member_list)
+	testing.expect_value(t, len(member_list), 2)
+	testing.expect_value(t, member_list[0].is_private, false)
+	testing.expect_value(t, member_list[1].is_private, true)
+
+	all_list, al_err := list_series(db)
+	testing.expect_value(t, al_err, nil)
+	defer destroy_series_list(all_list)
+	testing.expect_value(t, len(all_list), 2)
+	testing.expect_value(t, all_list[0].is_private, false)
+	testing.expect_value(t, all_list[1].is_private, true)
+
+	s2_loaded, s2_found, s2_err := get_series(db, s2_id)
+	testing.expect_value(t, s2_err, nil)
+	testing.expect_value(t, s2_found, true)
+	defer destroy_series(s2_loaded)
+	testing.expect_value(t, s2_loaded.is_private, true)
+
+	v1_detail, v1_found, v1_err := get_volume_detail(db, v1_id)
+	testing.expect_value(t, v1_err, nil)
+	testing.expect_value(t, v1_found, true)
+	defer destroy_volume_detail(v1_detail)
+	testing.expect_value(t, v1_detail.is_private, false)
+
+	v2_detail, v2_found, v2_err := get_volume_detail(db, v2_id)
+	testing.expect_value(t, v2_err, nil)
+	testing.expect_value(t, v2_found, true)
+	defer destroy_volume_detail(v2_detail)
+	testing.expect_value(t, v2_detail.is_private, true)
+
+	stats, st_err := get_admin_stats(db)
+	testing.expect_value(t, st_err, nil)
+
+	admin_html := render_admin(&admin_user, stats, "", false, all_list)
+	testing.expect(t, strings.contains(admin_html, `id="admin-novels-panel"`))
+	testing.expect(t, strings.contains(admin_html, `Alpha Public`))
+	testing.expect(t, strings.contains(admin_html, `Beta Private`))
+	testing.expect(t, strings.contains(admin_html, `visibility-badge public`))
+	testing.expect(t, strings.contains(admin_html, `visibility-badge private`))
+	testing.expect(t, strings.contains(admin_html, `&#10003; Public`))
+	testing.expect(t, strings.contains(admin_html, `&#10003; Private`))
+	testing.expect(t, strings.contains(admin_html, `action="/admin/series/1/visibility/public"`))
+	testing.expect(t, strings.contains(admin_html, `action="/admin/series/2/visibility/private"`))
+
+	tocs := [0][]epub.Toc_Entry{}
+	admin_series_html := render_series(s2_loaded, tocs[:], &admin_user, false, 0)
+	testing.expect(t, strings.contains(admin_series_html, `id="series-visibility-control"`))
+	testing.expect(t, strings.contains(admin_series_html, `&#10003; Private`))
+	testing.expect(t, strings.contains(admin_series_html, `action="/series/2/visibility/public"`))
+	testing.expect(t, strings.contains(admin_series_html, `action="/series/2/visibility/private"`))
+
+	member_series_html := render_series(s2_loaded, tocs[:], &member_user, false, 0)
+	testing.expect(t, !strings.contains(member_series_html, `id="series-visibility-control"`))
+	testing.expect(t, strings.contains(member_series_html, `visibility-badge private`))
+
+	index_html := render_index(member_list, &member_user)
+	testing.expect(t, strings.contains(index_html, `series-private-badge`))
+
+	found_pub, err_pub := set_series_visibility(db, s2_id, false)
+	testing.expect_value(t, err_pub, nil)
+	testing.expect_value(t, found_pub, true)
+
+	guest_list2, gl2_err := list_series_for_user(db, 0)
+	testing.expect_value(t, gl2_err, nil)
+	defer destroy_series_list(guest_list2)
+	testing.expect_value(t, len(guest_list2), 2)
+}

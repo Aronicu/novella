@@ -196,18 +196,68 @@ render_heart_control :: proc(series_id: i64, hearted: bool, heart_count: i64, lo
 	)
 }
 
+parse_visibility_param :: proc(raw: string) -> (is_private: bool, ok: bool) {
+	if strings.equal_fold(raw, "private") {
+		return true, true
+	}
+	if strings.equal_fold(raw, "public") {
+		return false, true
+	}
+	return false, false
+}
+
+render_visibility_selector :: proc(series_id: i64, is_private: bool, action_prefix: string) -> string {
+	pub_cls := " active public" if !is_private else ""
+	priv_cls := " active private" if is_private else ""
+	pub_pressed := "true" if !is_private else "false"
+	priv_pressed := "true" if is_private else "false"
+	pub_label := "&#10003; Public" if !is_private else "Public"
+	priv_label := "&#10003; Private" if is_private else "Private"
+	pub_url := fmt.tprintf("%s/%d/visibility/public", action_prefix, series_id)
+	priv_url := fmt.tprintf("%s/%d/visibility/private", action_prefix, series_id)
+	return fmt.tprintf(
+		`<div class="visibility-toggle" role="group" aria-label="Novel visibility"><form class="visibility-form" method="post" action="%s" data-on:submit__prevent="@post('%s')"><button type="submit" class="visibility-btn%s" aria-pressed="%s">%s</button></form><form class="visibility-form" method="post" action="%s" data-on:submit__prevent="@post('%s')"><button type="submit" class="visibility-btn%s" aria-pressed="%s">%s</button></form></div>`,
+		pub_url,
+		pub_url,
+		pub_cls,
+		pub_pressed,
+		pub_label,
+		priv_url,
+		priv_url,
+		priv_cls,
+		priv_pressed,
+		priv_label,
+	)
+}
+
+render_series_visibility_control :: proc(series_id: i64, is_private: bool, is_admin: bool) -> string {
+	if is_admin {
+		return fmt.tprintf(
+			`<div id="series-visibility-control" class="visibility-control">%s</div>`,
+			render_visibility_selector(series_id, is_private, "/series"),
+		)
+	}
+	if is_private {
+		return `<span class="visibility-badge private">Private</span>`
+	}
+	return ""
+}
+
 render_series_cards :: proc(series_list: []Series) -> string {
 	cards := strings.builder_make(context.temp_allocator)
 	for s in series_list {
 		cover := cover_url(s.cover_path)
 		escaped_name := escape_html(s.name)
 		escaped_author := escape_html(s.author)
-		heart_badge := ""
+		badges := strings.builder_make(context.temp_allocator)
+		if s.is_private {
+			strings.write_string(&badges, `<span class="series-private-badge">Private</span>`)
+		}
 		if s.heart_count > 0 || s.hearted {
 			cls := " hearted" if s.hearted else ""
-			heart_badge = fmt.tprintf(`<span class="series-heart-badge%s">&#9829; %d</span>`, cls, s.heart_count)
+			fmt.sbprintf(&badges, `<span class="series-heart-badge%s">&#9829; %d</span>`, cls, s.heart_count)
 		}
-		fmt.sbprintf(&cards, SERIES_TEMPLATE, s.id, s.id, cover, escaped_name, escaped_name, escaped_author, s.volume_count, heart_badge)
+		fmt.sbprintf(&cards, SERIES_TEMPLATE, s.id, s.id, cover, escaped_name, escaped_name, escaped_author, s.volume_count, strings.to_string(badges))
 	}
 	return strings.to_string(cards)
 }
@@ -365,9 +415,11 @@ render_series :: proc(
 	escaped_name := escape_html(s.name)
 	escaped_author := escape_html(s.author)
 	cover := cover_url(s.cover_path)
+	is_admin := user != nil && user.is_admin
 	heart_html := render_heart_control(s.id, hearted, heart_count, logged_in)
 	continue_html := render_series_continue(s, volume_tocs, progress_items, logged_in)
-	actions_html := fmt.tprintf(`<div class="series-actions">%s%s</div>`, heart_html, continue_html)
+	visibility_html := render_series_visibility_control(s.id, s.is_private, is_admin)
+	actions_html := fmt.tprintf(`<div class="series-actions">%s%s%s</div>`, heart_html, continue_html, visibility_html)
 	return fmt.tprintf(
 		SERIES_PAGE_TEMPLATE,
 		escaped_name,
@@ -509,11 +561,45 @@ render_admin_scan_panel :: proc(stats: Admin_Stats, status_msg: string, is_err: 
 	)
 }
 
-render_admin :: proc(user: ^User, stats: Admin_Stats, status_msg: string = "", is_err: bool = false) -> string {
+render_admin_series_row :: proc(s: Series) -> string {
+	meta := fmt.tprintf("%d volume(s)", s.volume_count)
+	if len(s.author) > 0 {
+		meta = fmt.tprintf("%s · %d volume(s)", escape_html(s.author), s.volume_count)
+	}
+	status_badge := `<span class="visibility-badge private">Private</span>` if s.is_private else `<span class="visibility-badge public">Public</span>`
+	return fmt.tprintf(
+		`<div id="admin-series-row-%d" class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><a class="admin-series-name" href="/series/%d">%s</a>%s</div><span class="admin-series-meta">%s</span></div>%s</div>`,
+		s.id,
+		s.id,
+		escape_html(s.name),
+		status_badge,
+		meta,
+		render_visibility_selector(s.id, s.is_private, "/admin/series"),
+	)
+}
+
+render_admin_novels_panel :: proc(series_list: []Series) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `<section id="admin-novels-panel" class="panel-card"><h2>Novels</h2>`)
+	if len(series_list) == 0 {
+		strings.write_string(&sb, `<p class="empty-state">No novels in library yet.</p>`)
+	} else {
+		strings.write_string(&sb, `<div class="admin-series-list">`)
+		for s in series_list {
+			strings.write_string(&sb, render_admin_series_row(s))
+		}
+		strings.write_string(&sb, `</div>`)
+	}
+	strings.write_string(&sb, `</section>`)
+	return strings.to_string(sb)
+}
+
+render_admin :: proc(user: ^User, stats: Admin_Stats, status_msg: string = "", is_err: bool = false, series_list: []Series = nil) -> string {
 	return fmt.tprintf(
 		ADMIN_TEMPLATE,
 		render_site_header(user),
 		render_admin_scan_panel(stats, status_msg, is_err),
+		render_admin_novels_panel(series_list),
 	)
 }
 
@@ -641,6 +727,11 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
+	if !has_user && series.is_private {
+		redirect_to(ctx, "/login")
+		return
+	}
+
 	volume_tocs := make([][]epub.Toc_Entry, len(series.volumes), context.temp_allocator)
 	for v, i in series.volumes {
 		toc, toc_err := load_volume_toc(v.epub_path, context.temp_allocator)
@@ -681,6 +772,11 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	if !found {
 		ctx.res.status = .Not_Found
 		http.respond_plain(ctx, "Not Found")
+		return
+	}
+
+	if !has_user && vol.is_private {
+		redirect_to(ctx, "/login")
 		return
 	}
 
@@ -1088,8 +1184,18 @@ handle_series_heart_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	if !has_user {
 		if is_datastar_request(ctx) {
 			sync.mutex_lock(&app.mutex)
-			_, heart_count, _ := get_series_heart_info(app.db, i64(id), 0)
+			series, series_found, s_err := get_series(app.db, i64(id), context.temp_allocator)
+			heart_count := i64(0)
+			if s_err == nil && series_found && !series.is_private {
+				_, heart_count, _ = get_series_heart_info(app.db, i64(id), 0)
+			}
 			sync.mutex_unlock(&app.mutex)
+
+			if s_err == nil && series_found && series.is_private {
+				ctx.res.status = .Unauthorized
+				http.respond_plain(ctx, "Unauthorized")
+				return
+			}
 
 			sb := strings.builder_make(context.temp_allocator)
 			sse_patch_elements(&sb, render_heart_control(i64(id), false, heart_count, false))
@@ -1385,16 +1491,17 @@ handle_admin_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	sync.mutex_lock(&app.mutex)
 	stats, stats_err := get_admin_stats(app.db)
+	series_list, series_err := list_series(app.db, context.temp_allocator)
 	sync.mutex_unlock(&app.mutex)
 
-	if stats_err != nil {
-		log.errorf("failed to load admin stats: %v", stats_err)
+	if stats_err != nil || series_err != nil {
+		log.errorf("failed to load admin page data: %v / %v", stats_err, series_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
 	}
 
-	respond_html_no_store(ctx, render_admin(&user, stats))
+	respond_html_no_store(ctx, render_admin(&user, stats, "", false, series_list))
 }
 
 handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -1420,10 +1527,14 @@ handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	sync.mutex_lock(&app.mutex)
 	added, scan_err := scan_library(app.db, app.library_dir, app.covers_dir)
 	stats, stats_err := get_admin_stats(app.db)
+	series_list, series_err := list_series(app.db, context.temp_allocator)
 	sync.mutex_unlock(&app.mutex)
 
 	if stats_err != nil {
 		log.errorf("failed to load admin stats after scan: %v", stats_err)
+	}
+	if series_err != nil {
+		log.errorf("failed to load series list after scan: %v", series_err)
 	}
 
 	msg := ""
@@ -1439,11 +1550,101 @@ handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	if is_datastar_request(ctx) {
 		sb := strings.builder_make(context.temp_allocator)
 		sse_patch_elements(&sb, render_admin_scan_panel(stats, msg, is_err))
+		if series_err == nil {
+			sse_patch_elements(&sb, render_admin_novels_panel(series_list))
+		}
 		respond_sse(ctx, strings.to_string(sb))
 		return
 	}
 
-	respond_html_no_store(ctx, render_admin(&user, stats, msg, is_err))
+	respond_html_no_store(ctx, render_admin(&user, stats, msg, is_err, series_list))
+}
+
+handle_visibility_update :: proc(app: ^App, ctx: ^http.Ctx) -> (series: Series, ok: bool) {
+	id, id_ok := http.route_param_int(ctx, "id")
+	vis_raw := http.route_param(ctx, "visibility")
+	is_private, vis_ok := parse_visibility_param(vis_raw)
+	if !id_ok || id <= 0 || !vis_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return {}, false
+	}
+
+	_, _ = http.body_parser_collect(ctx)
+
+	user, has_user := get_current_user(app, ctx)
+	if !has_user {
+		if is_datastar_request(ctx) {
+			ctx.res.status = .Unauthorized
+			http.respond_plain(ctx, "Unauthorized")
+		} else {
+			redirect_to(ctx, "/login")
+		}
+		return {}, false
+	}
+	if !user.is_admin {
+		ctx.res.status = .Forbidden
+		http.respond_plain(ctx, "Forbidden")
+		return {}, false
+	}
+
+	sync.mutex_lock(&app.mutex)
+	found, set_err := set_series_visibility(app.db, i64(id), is_private)
+	updated: Series
+	get_found := false
+	get_err: Scan_Error = nil
+	if set_err == nil && found {
+		updated, get_found, get_err = get_series(app.db, i64(id), context.temp_allocator)
+	}
+	sync.mutex_unlock(&app.mutex)
+
+	if set_err != nil || get_err != nil {
+		log.errorf("failed to update series %d visibility: %v / %v", id, set_err, get_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return {}, false
+	}
+	if !found || !get_found {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return {}, false
+	}
+
+	return updated, true
+}
+
+handle_admin_series_visibility_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	series, ok := handle_visibility_update(app, ctx)
+	if !ok {
+		return
+	}
+
+	if is_datastar_request(ctx) {
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_admin_series_row(series))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	redirect_to(ctx, "/admin")
+}
+
+handle_series_visibility_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	series, ok := handle_visibility_update(app, ctx)
+	if !ok {
+		return
+	}
+
+	if is_datastar_request(ctx) {
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_series_visibility_control(series.id, series.is_private, true))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	redirect_to(ctx, fmt.tprintf("/series/%d", series.id))
 }
 
 handle_epub_asset :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -1479,6 +1680,12 @@ handle_epub_asset :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	if !found {
 		ctx.res.status = .Not_Found
 		http.respond_plain(ctx, "Not Found")
+		return
+	}
+
+	if !has_user && vol.is_private {
+		ctx.res.status = .Unauthorized
+		http.respond_plain(ctx, "Unauthorized")
 		return
 	}
 
@@ -1713,6 +1920,7 @@ run_server_mode :: proc() {
 	http.route_get(&r, "/", http.handler(&app, handle_index))
 	http.route_get(&r, "/series/:id", http.handler(&app, handle_series))
 	http.route_post(&r, "/series/:id/heart", http.body_parser, http.handler(&app, handle_series_heart_post))
+	http.route_post(&r, "/series/:id/visibility/:visibility", http.body_parser, http.handler(&app, handle_series_visibility_post))
 	http.route_get(&r, "/read/:volume_id/:chapter", http.handler(&app, handle_read))
 	http.route_post(&r, "/read/:volume_id/:chapter/toggle", http.body_parser, http.handler(&app, handle_read_toggle_post))
 	http.route_get(&r, "/history", http.handler(&app, handle_history_get))
@@ -1730,7 +1938,9 @@ run_server_mode :: proc() {
 	http.route_post(&r, "/profile/password", http.body_parser, http.handler(&app, handle_profile_password_post))
 	http.route_get(&r, "/admin", http.handler(&app, handle_admin_get))
 	http.route_post(&r, "/admin/scan", http.body_parser, http.handler(&app, handle_admin_scan_post))
+	http.route_post(&r, "/admin/series/:id/visibility/:visibility", http.body_parser, http.handler(&app, handle_admin_series_visibility_post))
 	http.route_get(&r, "/static/*", proc(ctx: ^http.Ctx) {
+		_ = http.set_header(ctx, .Cache_Control, "no-cache")
 		http.respond_dir(ctx, "static", http.route_suffix(ctx))
 	})
 

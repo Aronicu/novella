@@ -31,6 +31,7 @@ Volume_Detail :: struct {
 	id:          i64,
 	series_id:   i64,
 	series_name: string,
+	is_private:  bool,
 	name:        string,
 	author:      string,
 	epub_path:   string,
@@ -42,6 +43,7 @@ Series :: struct {
 	name:         string,
 	author:       string,
 	cover_path:   string,
+	is_private:   bool,
 	volume_count: i64,
 	heart_count:  i64,
 	hearted:      bool,
@@ -89,7 +91,8 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL UNIQUE,
 			author TEXT NOT NULL DEFAULT '',
-			cover_path TEXT NOT NULL DEFAULT ''
+			cover_path TEXT NOT NULL DEFAULT '',
+			is_private INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE IF NOT EXISTS volumes (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -145,6 +148,9 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 		return err
 	}
 	if col_err := ensure_column(db, "series", "author", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
+		return col_err
+	}
+	if col_err := ensure_column(db, "series", "is_private", "INTEGER NOT NULL DEFAULT 0"); col_err != nil {
 		return col_err
 	}
 	if col_err := ensure_column(db, "volumes", "author", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
@@ -622,10 +628,12 @@ list_series_for_user :: proc(db: ^sqlite3.Sqlite3, user_id: i64, allocator := co
 			s.name,
 			s.author,
 			s.cover_path,
+			s.is_private,
 			(SELECT COUNT(*) FROM volumes v WHERE v.series_id = s.id) AS volume_count,
 			(SELECT COUNT(*) FROM user_hearts uh WHERE uh.series_id = s.id) AS heart_count,
 			EXISTS(SELECT 1 FROM user_hearts uh WHERE uh.series_id = s.id AND uh.user_id = ?1) AS hearted
 		FROM series s
+		WHERE (?1 > 0 OR s.is_private = 0)
 		ORDER BY s.name ASC;`,
 		user_id,
 		allocator = allocator,
@@ -637,7 +645,41 @@ list_series_for_user :: proc(db: ^sqlite3.Sqlite3, user_id: i64, allocator := co
 }
 
 list_series :: proc(db: ^sqlite3.Sqlite3, allocator := context.allocator) -> (series_list: []Series, err: Scan_Error) {
-	return list_series_for_user(db, 0, allocator)
+	series_rows, s_err := sqlite3.query_all(
+		db,
+		Series,
+		`SELECT
+			s.id,
+			s.name,
+			s.author,
+			s.cover_path,
+			s.is_private,
+			(SELECT COUNT(*) FROM volumes v WHERE v.series_id = s.id) AS volume_count,
+			(SELECT COUNT(*) FROM user_hearts uh WHERE uh.series_id = s.id) AS heart_count,
+			0 AS hearted
+		FROM series s
+		ORDER BY s.name ASC;`,
+		allocator = allocator,
+	)
+	if s_err != nil {
+		return nil, s_err
+	}
+	return series_rows, nil
+}
+
+set_series_visibility :: proc(db: ^sqlite3.Sqlite3, series_id: i64, is_private: bool) -> (found: bool, err: Scan_Error) {
+	_, exists, q_err := sqlite3.query_one(db, i64, "SELECT id FROM series WHERE id = ?1;", series_id)
+	if q_err != nil {
+		return false, q_err
+	}
+	if !exists {
+		return false, nil
+	}
+	priv_val := i64(1) if is_private else i64(0)
+	if u_err := sqlite3.exec(db, "UPDATE series SET is_private = ?1 WHERE id = ?2;", priv_val, series_id); u_err != nil {
+		return true, u_err
+	}
+	return true, nil
 }
 
 load_series :: proc(db: ^sqlite3.Sqlite3, allocator := context.allocator) -> (series_list: []Series, err: Scan_Error) {
@@ -668,7 +710,7 @@ get_series :: proc(db: ^sqlite3.Sqlite3, id: i64, allocator := context.allocator
 	s, s_found, s_err := sqlite3.query_one(
 		db,
 		Series,
-		"SELECT id, name, author, cover_path FROM series WHERE id = ?1;",
+		"SELECT id, name, author, cover_path, is_private FROM series WHERE id = ?1;",
 		id,
 		allocator = allocator,
 	)
@@ -708,7 +750,7 @@ get_volume_detail :: proc(db: ^sqlite3.Sqlite3, id: i64, allocator := context.al
 	v, v_found, v_err := sqlite3.query_one(
 		db,
 		Volume_Detail,
-		"SELECT v.id, v.series_id, s.name AS series_name, v.name, v.author, v.epub_path, v.cover_path FROM volumes v JOIN series s ON s.id = v.series_id WHERE v.id = ?1;",
+		"SELECT v.id, v.series_id, s.name AS series_name, s.is_private, v.name, v.author, v.epub_path, v.cover_path FROM volumes v JOIN series s ON s.id = v.series_id WHERE v.id = ?1;",
 		id,
 		allocator = allocator,
 	)
