@@ -632,22 +632,6 @@ main {
 	color: var(--ctp-subtext0);
 }
 
-.series-private-badge {
-	position: absolute;
-	top: 0.55rem;
-	left: 0.55rem;
-	display: inline-flex;
-	align-items: center;
-	padding: 0.2rem 0.55rem;
-	border-radius: 999px;
-	background-color: rgba(17, 17, 27, 0.85);
-	border: 1px solid var(--ctp-peach);
-	color: var(--ctp-peach);
-	font-size: 0.75rem;
-	font-weight: 600;
-	pointer-events: none;
-}
-
 .series-heart-badge {
 	position: absolute;
 	top: 0.55rem;
@@ -1100,30 +1084,6 @@ main {
 .visibility-btn.active.private {
 	background-color: var(--ctp-peach);
 	color: var(--ctp-crust);
-}
-
-.visibility-badge {
-	display: inline-flex;
-	align-items: center;
-	padding: 0.15rem 0.55rem;
-	border-radius: 999px;
-	font-size: 0.75rem;
-	font-weight: 600;
-	background-color: var(--ctp-surface0);
-	border: 1px solid var(--ctp-surface1);
-	color: var(--ctp-subtext1);
-}
-
-.visibility-badge.public {
-	background-color: rgba(166, 227, 161, 0.14);
-	border-color: var(--ctp-green);
-	color: var(--ctp-green);
-}
-
-.visibility-badge.private {
-	background-color: rgba(250, 179, 135, 0.14);
-	border-color: var(--ctp-peach);
-	color: var(--ctp-peach);
 }
 
 .series-actions {
@@ -1779,13 +1739,6 @@ body.reader-toc-drawer-open #reader-toc {
 		padding-top: 0.15rem;
 		padding-bottom: 0.6rem;
 		font-size: 0.74rem;
-	}
-
-	.series-private-badge {
-		top: 0.4rem;
-		left: 0.4rem;
-		padding: 0.15rem 0.45rem;
-		font-size: 0.7rem;
 	}
 
 	.series-heart-badge {

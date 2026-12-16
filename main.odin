@@ -260,9 +260,6 @@ render_series_visibility_control :: proc(series_id: i64, is_private: bool, is_ad
 			render_visibility_selector(series_id, is_private, "/series"),
 		)
 	}
-	if is_private {
-		return `<span class="visibility-badge private">Private</span>`
-	}
 	return ""
 }
 
@@ -273,9 +270,6 @@ render_series_cards :: proc(series_list: []Series) -> string {
 		escaped_name := escape_html(s.name)
 		escaped_author := escape_html(s.author)
 		badges := strings.builder_make(context.temp_allocator)
-		if s.is_private {
-			strings.write_string(&badges, `<span class="series-private-badge">Private</span>`)
-		}
 		if s.heart_count > 0 || s.hearted {
 			cls := " hearted" if s.hearted else ""
 			fmt.sbprintf(&badges, `<span class="series-heart-badge%s">&#9829; %d</span>`, cls, s.heart_count)
@@ -602,13 +596,11 @@ render_admin_series_row :: proc(s: Series) -> string {
 	if len(s.author) > 0 {
 		meta = fmt.tprintf("%s · %d volume(s)", escape_html(s.author), s.volume_count)
 	}
-	status_badge := `<span class="visibility-badge private">Private</span>` if s.is_private else `<span class="visibility-badge public">Public</span>`
 	return fmt.tprintf(
-		`<div id="admin-series-row-%d" class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><a class="admin-series-name" href="/series/%d">%s</a>%s</div><span class="admin-series-meta">%s</span></div>%s</div>`,
+		`<div id="admin-series-row-%d" class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><a class="admin-series-name" href="/series/%d">%s</a></div><span class="admin-series-meta">%s</span></div>%s</div>`,
 		s.id,
 		s.id,
 		escape_html(s.name),
-		status_badge,
 		meta,
 		render_visibility_selector(s.id, s.is_private, "/admin/series"),
 	)
@@ -649,11 +641,9 @@ render_registration_selector :: proc(allow_registration: bool) -> string {
 }
 
 render_admin_registration_panel :: proc(allow_registration: bool) -> string {
-	badge := `<span class="visibility-badge public">Enabled</span>` if allow_registration else `<span class="visibility-badge private">Disabled</span>`
 	desc := "Visitors can create new accounts on the Sign Up page." if allow_registration else "Public sign up is closed. Only admins can add new accounts."
 	return fmt.tprintf(
-		`<section id="admin-registration-panel" class="panel-card"><h2>Settings</h2><div class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><span class="admin-series-name">Site Registration</span>%s</div><span class="admin-series-meta">%s</span></div>%s</div></section>`,
-		badge,
+		`<section id="admin-registration-panel" class="panel-card"><h2>Settings</h2><div class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><span class="admin-series-name">Site Registration</span></div><span class="admin-series-meta">%s</span></div>%s</div></section>`,
 		desc,
 		render_registration_selector(allow_registration),
 	)

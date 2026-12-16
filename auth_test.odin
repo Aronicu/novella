@@ -458,8 +458,7 @@ test_series_visibility_and_admin_controls :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(admin_html, `id="admin-novels-panel"`))
 	testing.expect(t, strings.contains(admin_html, `Alpha Public`))
 	testing.expect(t, strings.contains(admin_html, `Beta Private`))
-	testing.expect(t, strings.contains(admin_html, `visibility-badge public`))
-	testing.expect(t, strings.contains(admin_html, `visibility-badge private`))
+	testing.expect(t, !strings.contains(admin_html, `visibility-badge`))
 	testing.expect(t, strings.contains(admin_html, `&#10003; Public`))
 	testing.expect(t, strings.contains(admin_html, `&#10003; Private`))
 	testing.expect(t, strings.contains(admin_html, `action="/admin/series/1/visibility/public"`))
@@ -474,10 +473,10 @@ test_series_visibility_and_admin_controls :: proc(t: ^testing.T) {
 
 	member_series_html := render_series(s2_loaded, tocs[:], &member_user, false, 0)
 	testing.expect(t, !strings.contains(member_series_html, `id="series-visibility-control"`))
-	testing.expect(t, strings.contains(member_series_html, `visibility-badge private`))
+	testing.expect(t, !strings.contains(member_series_html, `visibility-badge`))
 
 	index_html := render_index(member_list, &member_user)
-	testing.expect(t, strings.contains(index_html, `series-private-badge`))
+	testing.expect(t, !strings.contains(index_html, `series-private-badge`))
 
 	found_pub, err_pub := set_series_visibility(db, s2_id, false)
 	testing.expect_value(t, err_pub, nil)
@@ -566,6 +565,7 @@ test_registration_setting_and_manual_account_creation :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(admin_html_off, `action="/admin/settings/registration/enabled"`))
 	testing.expect(t, strings.contains(admin_html_off, `action="/admin/settings/registration/disabled"`))
 	testing.expect(t, strings.contains(admin_html_off, `&#10003; Disabled`))
+	testing.expect(t, !strings.contains(admin_html_off, `visibility-badge`))
 	testing.expect(t, strings.contains(admin_html_off, `id="admin-create-user-panel"`))
 	testing.expect(t, strings.contains(admin_html_off, `action="/admin/users"`))
 	testing.expect(t, strings.contains(admin_html_off, `<details open>`))
@@ -573,6 +573,7 @@ test_registration_setting_and_manual_account_creation :: proc(t: ^testing.T) {
 
 	admin_html_on := render_admin(&u1, stats, "", false, nil, true)
 	testing.expect(t, strings.contains(admin_html_on, `&#10003; Enabled`))
+	testing.expect(t, !strings.contains(admin_html_on, `visibility-badge`))
 	testing.expect(t, !strings.contains(admin_html_on, `<details open>`))
 
 	users, lu_err := list_users(db)
