@@ -31,6 +31,8 @@ App :: struct {
 	covers_dir:  string,
 }
 
+COVER_FALLBACK_URL :: "/static/cover-fallback.png"
+
 cover_url :: proc(cover_path: string) -> string {
 	if len(cover_path) == 0 {
 		return ""
@@ -39,6 +41,14 @@ cover_url :: proc(cover_path: string) -> string {
 		return cover_path
 	}
 	return fmt.tprintf("/%s", cover_path)
+}
+
+cover_url_or_fallback :: proc(cover_path: string) -> string {
+	url := cover_url(cover_path)
+	if len(url) == 0 {
+		return COVER_FALLBACK_URL
+	}
+	return url
 }
 
 escape_html :: proc(s: string, allocator := context.temp_allocator) -> string {
@@ -151,7 +161,7 @@ write_toc_html :: proc(
 
 render_site_header :: proc(user: ^User) -> string {
 	nav := strings.builder_make(context.temp_allocator)
-	strings.write_string(&nav, `<header class="site-header"><a href="/">Novella</a><nav class="site-nav">`)
+	strings.write_string(&nav, `<header class="site-header"><a class="site-brand" href="/"><img class="site-logo" src="/static/logo.png" alt="Novella"></a><nav class="site-nav">`)
 	if user != nil {
 		if user.is_admin {
 			strings.write_string(&nav, `<a href="/admin">Admin</a>`)
@@ -246,7 +256,7 @@ render_series_visibility_control :: proc(series_id: i64, is_private: bool, is_ad
 render_series_cards :: proc(series_list: []Series) -> string {
 	cards := strings.builder_make(context.temp_allocator)
 	for s in series_list {
-		cover := cover_url(s.cover_path)
+		cover := cover_url_or_fallback(s.cover_path)
 		escaped_name := escape_html(s.name)
 		escaped_author := escape_html(s.author)
 		badges := strings.builder_make(context.temp_allocator)
@@ -271,7 +281,7 @@ render_continue_reading_section :: proc(items: []History_Entry) -> string {
 	for item in items {
 		cover := cover_url(item.volume_cover)
 		if len(cover) == 0 {
-			cover = cover_url(item.series_cover)
+			cover = cover_url_or_fallback(item.series_cover)
 		}
 		href := format_progress_href(item.volume_id, int(item.chapter), "", item.paragraph_id, item.completed, context.temp_allocator)
 		ch_label := item.chapter_label if len(item.chapter_label) > 0 else fmt.tprintf("Chapter %d", item.chapter)
@@ -405,16 +415,13 @@ render_series :: proc(
 		}
 		escaped_vol_name := escape_html(v.name)
 		badge_html := render_volume_progress_badge(v.id, completed_chapters, total_chapters, logged_in)
-		cover_html := ""
-		vol_cover := cover_url(v.cover_path)
-		if len(vol_cover) > 0 {
-			cover_html = fmt.tprintf(`<img class="volume-cover" src="%s" alt="%s" loading="lazy">`, escape_html(vol_cover), escaped_vol_name)
-		}
+		vol_cover := cover_url_or_fallback(v.cover_path)
+		cover_html := fmt.tprintf(`<img class="volume-cover" src="%s" alt="%s" loading="lazy">`, escape_html(vol_cover), escaped_vol_name)
 		fmt.sbprintf(&volumes_html, VOLUME_TEMPLATE, v.id, escaped_vol_name, badge_html, cover_html, strings.to_string(toc_html))
 	}
 	escaped_name := escape_html(s.name)
 	escaped_author := escape_html(s.author)
-	cover := cover_url(s.cover_path)
+	cover := cover_url_or_fallback(s.cover_path)
 	is_admin := user != nil && user.is_admin
 	heart_html := render_heart_control(s.id, hearted, heart_count, logged_in)
 	continue_html := render_series_continue(s, volume_tocs, progress_items, logged_in)
@@ -436,7 +443,7 @@ render_series :: proc(
 render_history_row :: proc(item: History_Entry) -> string {
 	cover := cover_url(item.volume_cover)
 	if len(cover) == 0 {
-		cover = cover_url(item.series_cover)
+		cover = cover_url_or_fallback(item.series_cover)
 	}
 	href := format_progress_href(item.volume_id, int(item.chapter), "", item.paragraph_id, item.completed, context.temp_allocator)
 	ch_label := item.chapter_label if len(item.chapter_label) > 0 else fmt.tprintf("Chapter %d", item.chapter)
@@ -1939,6 +1946,10 @@ run_server_mode :: proc() {
 	http.route_get(&r, "/admin", http.handler(&app, handle_admin_get))
 	http.route_post(&r, "/admin/scan", http.body_parser, http.handler(&app, handle_admin_scan_post))
 	http.route_post(&r, "/admin/series/:id/visibility/:visibility", http.body_parser, http.handler(&app, handle_admin_series_visibility_post))
+	http.route_get(&r, "/favicon.ico", proc(ctx: ^http.Ctx) {
+		_ = http.set_header(ctx, .Cache_Control, "no-cache")
+		http.respond_file_path(ctx, "static/icon.ico")
+	})
 	http.route_get(&r, "/static/*", proc(ctx: ^http.Ctx) {
 		_ = http.set_header(ctx, .Cache_Control, "no-cache")
 		http.respond_dir(ctx, "static", http.route_suffix(ctx))

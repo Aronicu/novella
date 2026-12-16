@@ -12,6 +12,7 @@ TRAY_WINDOW_CLASS :: "NovellaTrayWindowClass"
 TRAY_MUTEX_NAME :: "Local\\NovellaTraySingleInstance"
 TRAY_ACTIVATE_MSG_NAME :: "NovellaTrayActivate"
 TRAY_ICON_ID :: 1
+APP_ICON_ID :: 1
 
 WM_TRAY_ICON :: win.WM_APP + 1
 WM_SERVER_EVENT :: win.WM_APP + 2
@@ -128,6 +129,9 @@ Tray_State :: struct {
 	hwnd:                win.HWND,
 	props_hwnd:          win.HWND,
 	icon:                win.HICON,
+	icon_small:          win.HICON,
+	owns_icon:           bool,
+	owns_icon_small:     bool,
 	job:                 win.HANDLE,
 	wm_taskbar_created:  win.UINT,
 	wm_activate:         win.UINT,
@@ -194,14 +198,28 @@ tray_tooltip_text :: proc(state: ^Tray_State) -> string {
 	return "Novella"
 }
 
+load_app_icon :: proc(hinstance: win.HINSTANCE, exe_dir: string, cx: win.INT, cy: win.INT) -> (icon: win.HICON, owned: bool) {
+	res := win.LoadImageW(hinstance, cast(win.LPCWSTR)win.MAKEINTRESOURCEW(APP_ICON_ID), win.IMAGE_ICON, cx, cy, win.LR_DEFAULTCOLOR)
+	if res != nil {
+		return win.HICON(res), true
+	}
+	ico_path := fmt.tprintf("%s\\static\\icon.ico", exe_dir)
+	disk := win.LoadImageW(nil, win.utf8_to_wstring(ico_path, context.temp_allocator), win.IMAGE_ICON, cx, cy, win.LR_LOADFROMFILE)
+	if disk != nil {
+		return win.HICON(disk), true
+	}
+	return win.LoadIconW(nil, cast(win.LPCWSTR)win._IDI_APPLICATION), false
+}
+
 tray_add_icon :: proc(state: ^Tray_State) {
+	tray_icon := state.icon_small if state.icon_small != nil else state.icon
 	nid := win.NOTIFYICONDATAW{
 		cbSize           = win.DWORD(size_of(win.NOTIFYICONDATAW)),
 		hWnd             = state.hwnd,
 		uID              = TRAY_ICON_ID,
 		uFlags           = win.NIF_MESSAGE | win.NIF_ICON | win.NIF_TIP,
 		uCallbackMessage = WM_TRAY_ICON,
-		hIcon            = state.icon,
+		hIcon            = tray_icon,
 	}
 	copy_utf16_fixed(nid.szTip[:], tray_tooltip_text(state))
 	_ = win.Shell_NotifyIconW(win.NIM_ADD, &nid)
@@ -950,21 +968,34 @@ run_tray_app :: proc() {
 	}
 
 	hinstance := win.HINSTANCE(win.GetModuleHandleW(nil))
+	app_icon, owns_icon := load_app_icon(hinstance, exe_dir, win.GetSystemMetrics(win.SM_CXICON), win.GetSystemMetrics(win.SM_CYICON))
+	app_icon_small, owns_icon_small := load_app_icon(hinstance, exe_dir, win.GetSystemMetrics(win.SM_CXSMICON), win.GetSystemMetrics(win.SM_CYSMICON))
 
 	wc := win.WNDCLASSEXW{
 		cbSize        = win.UINT(size_of(win.WNDCLASSEXW)),
 		lpfnWndProc   = tray_wnd_proc,
 		hInstance     = hinstance,
+		hIcon         = app_icon,
+		hIconSm       = app_icon_small,
 		lpszClassName = class_name_w,
 	}
 	if win.RegisterClassExW(&wc) == 0 {
+		if owns_icon && app_icon != nil {
+			_ = win.DestroyIcon(app_icon)
+		}
+		if owns_icon_small && app_icon_small != nil {
+			_ = win.DestroyIcon(app_icon_small)
+		}
 		destroy_config(&cfg)
 		return
 	}
 
 	state := Tray_State{
 		hinstance          = hinstance,
-		icon               = win.LoadIconW(nil, cast(win.LPCWSTR)win._IDI_APPLICATION),
+		icon               = app_icon,
+		icon_small         = app_icon_small,
+		owns_icon          = owns_icon,
+		owns_icon_small    = owns_icon_small,
 		job                = create_kill_on_close_job(),
 		wm_taskbar_created = win.RegisterWindowMessageW(win.utf8_to_wstring("TaskbarCreated", context.temp_allocator)),
 		wm_activate        = activate_msg,
@@ -981,6 +1012,12 @@ run_tray_app :: proc() {
 		tray_remove_icon(&state)
 		if state.job != nil {
 			win.CloseHandle(state.job)
+		}
+		if state.owns_icon && state.icon != nil {
+			_ = win.DestroyIcon(state.icon)
+		}
+		if state.owns_icon_small && state.icon_small != nil {
+			_ = win.DestroyIcon(state.icon_small)
 		}
 		delete(state.last_error)
 		destroy_config(&state.cfg)

@@ -235,6 +235,7 @@ open_properties_dialog :: proc(state: ^Tray_State) {
 			lpfnWndProc   = props_wnd_proc,
 			hInstance     = state.hinstance,
 			hIcon         = state.icon,
+			hIconSm       = state.icon_small,
 			hCursor       = win.LoadCursorW(nil, cast(win.LPCWSTR)win._IDC_ARROW),
 			hbrBackground = win.HBRUSH(uintptr(win.COLOR_BTNFACE + 1)),
 			lpszClassName = class_name_w,

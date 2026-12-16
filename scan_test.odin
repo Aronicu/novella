@@ -175,6 +175,9 @@ test_render_index :: proc(t: ^testing.T) {
 
 	testing.expect(t, strings.contains(html, `id="series-1"`))
 	testing.expect(t, strings.contains(html, `href="/series/1"`))
+	testing.expect(t, strings.contains(html, `src="/static/cover-fallback.png"`))
+	testing.expect(t, strings.contains(html, `<link rel="icon" type="image/png" href="/static/icon.png">`))
+	testing.expect(t, strings.contains(html, `<img class="site-logo" src="/static/logo.png" alt="Novella">`))
 	testing.expect(t, strings.contains(html, `<h2>First Series</h2>`))
 	testing.expect(t, strings.contains(html, `<p>Author One</p>`))
 	testing.expect(t, strings.contains(html, `<p>1 volumes</p>`))
@@ -290,6 +293,7 @@ test_render_series :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(html, `<details open`))
 	testing.expect(t, strings.contains(html, `<summary><h3>Volume 01</h3></summary>`))
 	testing.expect(t, strings.contains(html, `<img class="volume-cover" src="/static/covers/vol10.jpg" alt="Volume 01" loading="lazy">`))
+	testing.expect(t, strings.contains(html, `<img class="volume-cover" src="/static/cover-fallback.png" alt="Volume 02 &amp; Extras" loading="lazy">`))
 	testing.expect(t, strings.contains(html, `<summary><h3>Volume 02 &amp; Extras</h3></summary>`))
 	testing.expect(t, strings.contains(html, `<ul class="toc">`))
 	testing.expect(t, strings.contains(html, `<li><a href="/read/10/1">Prologue</a></li>`))

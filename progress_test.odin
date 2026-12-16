@@ -176,12 +176,14 @@ test_progress_rendering :: proc(t: ^testing.T) {
 
 	idx_html := render_index(nil, &u, cont_items[:])
 	testing.expect(t, strings.contains(idx_html, `id="continue-reading"`))
+	testing.expect(t, strings.contains(idx_html, `src="/static/cover-fallback.png"`))
 	testing.expect(t, strings.contains(idx_html, `href="/read/28/4#para-9"`))
 	testing.expect(t, strings.contains(idx_html, `href="/history"`))
 	testing.expect(t, strings.contains(idx_html, `pageshow`))
 
 	hist_html := render_history(&u, cont_items[:])
 	testing.expect(t, strings.contains(hist_html, `id="history-row-28-4"`))
+	testing.expect(t, strings.contains(hist_html, `src="/static/cover-fallback.png"`))
 	testing.expect(t, strings.contains(hist_html, `action="/history/28/4/toggle"`))
 	testing.expect(t, strings.contains(hist_html, `href="/read/28/4#para-9"`))
 	testing.expect(t, strings.contains(hist_html, `pageshow`))
