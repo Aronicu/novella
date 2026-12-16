@@ -159,7 +159,7 @@ write_toc_html :: proc(
 	strings.write_string(sb, "</ul>")
 }
 
-render_site_header :: proc(user: ^User) -> string {
+render_site_header :: proc(user: ^User, allow_registration := true) -> string {
 	nav := strings.builder_make(context.temp_allocator)
 	strings.write_string(&nav, `<header class="site-header"><a class="site-brand" href="/"><img class="site-logo" src="/static/logo.png" alt="Novella"></a><nav class="site-nav">`)
 	if user != nil {
@@ -170,7 +170,10 @@ render_site_header :: proc(user: ^User) -> string {
 		fmt.sbprintf(&nav, `<a href="/profile">@%s</a>`, escape_html(user.username))
 		strings.write_string(&nav, `<form method="post" action="/logout" class="nav-logout-form"><button type="submit" class="nav-btn">Log Out</button></form>`)
 	} else {
-		strings.write_string(&nav, `<a href="/login">Log In</a><a class="nav-primary" href="/signup">Sign Up</a>`)
+		strings.write_string(&nav, `<a href="/login">Log In</a>`)
+		if allow_registration {
+			strings.write_string(&nav, `<a class="nav-primary" href="/signup">Sign Up</a>`)
+		}
 	}
 	strings.write_string(&nav, `</nav></header>`)
 	return strings.to_string(nav)
@@ -211,6 +214,16 @@ parse_visibility_param :: proc(raw: string) -> (is_private: bool, ok: bool) {
 		return true, true
 	}
 	if strings.equal_fold(raw, "public") {
+		return false, true
+	}
+	return false, false
+}
+
+parse_registration_param :: proc(raw: string) -> (enabled: bool, ok: bool) {
+	if strings.equal_fold(raw, "enabled") {
+		return true, true
+	}
+	if strings.equal_fold(raw, "disabled") {
 		return false, true
 	}
 	return false, false
@@ -304,10 +317,10 @@ render_continue_reading_section :: proc(items: []History_Entry) -> string {
 	return strings.to_string(sb)
 }
 
-render_index :: proc(series_list: []Series, user: ^User = nil, continue_items: []History_Entry = nil) -> string {
+render_index :: proc(series_list: []Series, user: ^User = nil, continue_items: []History_Entry = nil, allow_registration: bool = true) -> string {
 	return fmt.tprintf(
 		INDEX_TEMPLATE,
-		render_site_header(user),
+		render_site_header(user, allow_registration),
 		render_continue_reading_section(continue_items),
 		render_series_cards(series_list),
 	)
@@ -387,6 +400,7 @@ render_series :: proc(
 	hearted := false,
 	heart_count: i64 = 0,
 	progress_items: []Chapter_Progress = nil,
+	allow_registration: bool = true,
 ) -> string {
 	logged_in := user != nil
 	progress_map := make(map[Chapter_Key]Chapter_Progress, context.temp_allocator)
@@ -430,7 +444,7 @@ render_series :: proc(
 	return fmt.tprintf(
 		SERIES_PAGE_TEMPLATE,
 		escaped_name,
-		render_site_header(user),
+		render_site_header(user, allow_registration),
 		cover,
 		escaped_name,
 		escaped_name,
@@ -493,22 +507,37 @@ render_history :: proc(user: ^User, items: []History_Entry) -> string {
 	return fmt.tprintf(HISTORY_TEMPLATE, render_site_header(user), body_html)
 }
 
-render_login :: proc(identifier: string, error_msg: string, user: ^User = nil) -> string {
+render_login :: proc(identifier: string, error_msg: string, user: ^User = nil, allow_registration := true) -> string {
+	switch_html := `<p class="auth-switch">Need an account? <a href="/signup">Sign up</a></p>` if allow_registration else ""
 	return fmt.tprintf(
 		LOGIN_TEMPLATE,
-		render_site_header(user),
+		render_site_header(user, allow_registration),
 		render_alert("error", error_msg),
 		escape_html(identifier),
+		switch_html,
 	)
 }
 
 render_signup :: proc(email: string, username: string, error_msg: string, user: ^User = nil) -> string {
-	return fmt.tprintf(
-		SIGNUP_TEMPLATE,
-		render_site_header(user),
+	card_html := fmt.tprintf(
+		`<h1>Create Account</h1>%s<form method="post" action="/signup"><div class="form-group"><label for="email">Email</label><input id="email" name="email" type="email" value="%s" autocomplete="email" required></div><div class="form-group"><label for="username">Username</label><input id="username" name="username" type="text" value="%s" autocomplete="username" required></div><div class="form-group"><label for="password">Password</label><input id="password" name="password" type="password" minlength="6" autocomplete="new-password" required></div><button type="submit" class="btn btn-primary">Create Account</button></form><p class="auth-switch">Already have an account? <a href="/login">Log in</a></p>`,
 		render_alert("error", error_msg),
 		escape_html(email),
 		escape_html(username),
+	)
+	return fmt.tprintf(
+		SIGNUP_TEMPLATE,
+		render_site_header(user, true),
+		card_html,
+	)
+}
+
+render_signup_disabled :: proc(user: ^User = nil) -> string {
+	card_html := `<h1>Registration Disabled</h1><div class="alert alert-error">New account registration is currently disabled by an administrator.</div><p class="auth-switch">Already have an account? <a href="/login">Log in</a></p>`
+	return fmt.tprintf(
+		SIGNUP_TEMPLATE,
+		render_site_header(user, false),
+		card_html,
 	)
 }
 
@@ -601,11 +630,117 @@ render_admin_novels_panel :: proc(series_list: []Series) -> string {
 	return strings.to_string(sb)
 }
 
-render_admin :: proc(user: ^User, stats: Admin_Stats, status_msg: string = "", is_err: bool = false, series_list: []Series = nil) -> string {
+render_registration_selector :: proc(allow_registration: bool) -> string {
+	en_cls := " active public" if allow_registration else ""
+	dis_cls := " active private" if !allow_registration else ""
+	en_pressed := "true" if allow_registration else "false"
+	dis_pressed := "true" if !allow_registration else "false"
+	en_label := "&#10003; Enabled" if allow_registration else "Enabled"
+	dis_label := "&#10003; Disabled" if !allow_registration else "Disabled"
+	return fmt.tprintf(
+		`<div class="visibility-toggle" role="group" aria-label="Site registration"><form class="visibility-form" method="post" action="/admin/settings/registration/enabled" data-on:submit__prevent="@post('/admin/settings/registration/enabled')"><button type="submit" class="visibility-btn%s" aria-pressed="%s">%s</button></form><form class="visibility-form" method="post" action="/admin/settings/registration/disabled" data-on:submit__prevent="@post('/admin/settings/registration/disabled')"><button type="submit" class="visibility-btn%s" aria-pressed="%s">%s</button></form></div>`,
+		en_cls,
+		en_pressed,
+		en_label,
+		dis_cls,
+		dis_pressed,
+		dis_label,
+	)
+}
+
+render_admin_registration_panel :: proc(allow_registration: bool) -> string {
+	badge := `<span class="visibility-badge public">Enabled</span>` if allow_registration else `<span class="visibility-badge private">Disabled</span>`
+	desc := "Visitors can create new accounts on the Sign Up page." if allow_registration else "Public sign up is closed. Only admins can add new accounts."
+	return fmt.tprintf(
+		`<section id="admin-registration-panel" class="panel-card"><h2>Settings</h2><div class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><span class="admin-series-name">Site Registration</span>%s</div><span class="admin-series-meta">%s</span></div>%s</div></section>`,
+		badge,
+		desc,
+		render_registration_selector(allow_registration),
+	)
+}
+
+render_admin_create_user_panel :: proc(
+	user_msg: string = "",
+	user_is_err: bool = false,
+	form_email: string = "",
+	form_username: string = "",
+	form_is_admin: bool = false,
+) -> string {
+	kind := "error" if user_is_err else "success"
+	open_attr := " open" if len(user_msg) > 0 else ""
+	checked_attr := " checked" if form_is_admin else ""
+	return fmt.tprintf(
+		`<section id="admin-create-user-panel" class="panel-card panel-collapsible"><details%s><summary><h2>Add Account</h2></summary><div class="panel-collapsible-body">%s<form method="post" action="/admin/users"><div class="form-group"><label for="admin_user_email">Email</label><input id="admin_user_email" name="email" type="email" value="%s" autocomplete="off" required></div><div class="form-group"><label for="admin_user_username">Username</label><input id="admin_user_username" name="username" type="text" value="%s" autocomplete="off" required></div><div class="form-group"><label for="admin_user_password">Password</label><input id="admin_user_password" name="password" type="password" minlength="6" autocomplete="new-password" required></div><label class="form-checkbox"><input type="checkbox" name="is_admin" value="1"%s><span>Grant admin privileges</span></label><button type="submit" class="btn btn-primary">Create Account</button></form></div></details></section>`,
+		open_attr,
+		render_alert(kind, user_msg),
+		escape_html(form_email),
+		escape_html(form_username),
+		checked_attr,
+	)
+}
+
+render_admin_user_row :: proc(u: User, current_user_id: i64) -> string {
+	role_badge := `<span class="role-badge role-badge-admin">Admin</span>` if u.is_admin else `<span class="role-badge">Member</span>`
+	action_html := `<span class="role-badge">You</span>`
+	if u.id != current_user_id {
+		action_html = fmt.tprintf(
+			`<form class="visibility-form" method="post" action="/admin/users/%d/delete" data-on:submit__prevent="@post('/admin/users/%d/delete')"><button type="submit" class="btn btn-danger">Delete</button></form>`,
+			u.id,
+			u.id,
+		)
+	}
+	return fmt.tprintf(
+		`<div id="admin-user-row-%d" class="admin-series-row"><div class="admin-series-info"><div class="admin-series-title-row"><span class="admin-series-name">@%s</span>%s</div><span class="admin-series-meta">%s</span></div>%s</div>`,
+		u.id,
+		escape_html(u.username),
+		role_badge,
+		escape_html(u.email),
+		action_html,
+	)
+}
+
+render_admin_users_panel :: proc(users: []User, current_user_id: i64, users_msg: string = "", users_is_err: bool = false) -> string {
+	sb := strings.builder_make(context.temp_allocator)
+	kind := "error" if users_is_err else "success"
+	strings.write_string(&sb, `<section id="admin-users-panel" class="panel-card"><h2>Accounts</h2>`)
+	strings.write_string(&sb, render_alert(kind, users_msg))
+	if len(users) == 0 {
+		strings.write_string(&sb, `<p class="empty-state">No accounts found.</p>`)
+	} else {
+		strings.write_string(&sb, `<div class="admin-series-list">`)
+		for u in users {
+			strings.write_string(&sb, render_admin_user_row(u, current_user_id))
+		}
+		strings.write_string(&sb, `</div>`)
+	}
+	strings.write_string(&sb, `</section>`)
+	return strings.to_string(sb)
+}
+
+render_admin :: proc(
+	user: ^User,
+	stats: Admin_Stats,
+	status_msg: string = "",
+	is_err: bool = false,
+	series_list: []Series = nil,
+	allow_registration: bool = true,
+	user_msg: string = "",
+	user_is_err: bool = false,
+	form_email: string = "",
+	form_username: string = "",
+	form_is_admin: bool = false,
+	users: []User = nil,
+	users_msg: string = "",
+	users_is_err: bool = false,
+) -> string {
+	current_user_id := user.id if user != nil else 0
 	return fmt.tprintf(
 		ADMIN_TEMPLATE,
 		render_site_header(user),
 		render_admin_scan_panel(stats, status_msg, is_err),
+		render_admin_registration_panel(allow_registration),
+		render_admin_create_user_panel(user_msg, user_is_err, form_email, form_username, form_is_admin),
+		render_admin_users_panel(users, current_user_id, users_msg, users_is_err),
 		render_admin_novels_panel(series_list),
 	)
 }
@@ -674,6 +809,13 @@ get_current_user :: proc(app: ^App, ctx: ^http.Ctx) -> (user: User, ok: bool) {
 	return u, true
 }
 
+get_app_registration_enabled :: proc(app: ^App) -> (bool, sqlite3.Error) {
+	sync.mutex_lock(&app.mutex)
+	enabled, err := get_registration_enabled(app.db)
+	sync.mutex_unlock(&app.mutex)
+	return enabled, err
+}
+
 handle_index :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	app := (^App)(user_data)
 	user, has_user := get_current_user(app, ctx)
@@ -681,6 +823,7 @@ handle_index :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	sync.mutex_lock(&app.mutex)
 	series_list, err := list_series_for_user(app.db, user_id, context.temp_allocator)
+	allow_registration, reg_err := get_registration_enabled(app.db)
 	continue_items: []History_Entry = nil
 	cont_err: Progress_Error = nil
 	if has_user && err == nil {
@@ -688,15 +831,15 @@ handle_index :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 	sync.mutex_unlock(&app.mutex)
 
-	if err != nil || cont_err != nil {
-		log.errorf("failed to list series: %v / %v", err, cont_err)
+	if err != nil || reg_err != nil || cont_err != nil {
+		log.errorf("failed to list series: %v / %v / %v", err, reg_err, cont_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
 	}
 
 	user_ptr := &user if has_user else nil
-	respond_html_no_store(ctx, render_index(series_list, user_ptr, continue_items))
+	respond_html_no_store(ctx, render_index(series_list, user_ptr, continue_items, allow_registration))
 }
 
 handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -714,6 +857,7 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	sync.mutex_lock(&app.mutex)
 	series, found, err := get_series(app.db, i64(id), context.temp_allocator)
 	hearted, heart_count, heart_err := get_series_heart_info(app.db, i64(id), user_id)
+	allow_registration, reg_err := get_registration_enabled(app.db)
 	progress_items: []Chapter_Progress = nil
 	prog_err: Progress_Error = nil
 	if has_user && err == nil && found {
@@ -721,8 +865,8 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 	sync.mutex_unlock(&app.mutex)
 
-	if err != nil || heart_err != nil || prog_err != nil {
-		log.errorf("failed to load series %d: %v / %v / %v", id, err, heart_err, prog_err)
+	if err != nil || heart_err != nil || reg_err != nil || prog_err != nil {
+		log.errorf("failed to load series %d: %v / %v / %v / %v", id, err, heart_err, reg_err, prog_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
@@ -750,7 +894,7 @@ handle_series :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	user_ptr := &user if has_user else nil
-	respond_html_no_store(ctx, render_series(series, volume_tocs, user_ptr, hearted, heart_count, progress_items))
+	respond_html_no_store(ctx, render_series(series, volume_tocs, user_ptr, hearted, heart_count, progress_items, allow_registration))
 }
 
 handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -767,10 +911,11 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	sync.mutex_lock(&app.mutex)
 	vol, found, err := get_volume_detail(app.db, i64(volume_id), context.temp_allocator)
+	allow_registration, reg_err := get_registration_enabled(app.db)
 	sync.mutex_unlock(&app.mutex)
 
-	if err != nil {
-		log.errorf("failed to load volume %d: %v", volume_id, err)
+	if err != nil || reg_err != nil {
+		log.errorf("failed to load volume %d: %v / %v", volume_id, err, reg_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
@@ -843,7 +988,7 @@ handle_read :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	user_ptr := &user if has_user else nil
-	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr, chapter, completed, book.toc, chapters, progress_items)
+	page_html := render_read(vol, chapters[chapter - 1].label, content_html, prev_href, next_href, user_ptr, chapter, completed, book.toc, chapters, progress_items, allow_registration)
 	respond_html_no_store(ctx, page_html)
 }
 
@@ -853,22 +998,37 @@ handle_login_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		redirect_to(ctx, "/profile")
 		return
 	}
-	respond_html_no_store(ctx, render_login("", ""))
+	allow_registration, reg_err := get_app_registration_enabled(app)
+	if reg_err != nil {
+		log.errorf("failed to load registration setting: %v", reg_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	respond_html_no_store(ctx, render_login("", "", nil, allow_registration))
 }
 
 handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	app := (^App)(user_data)
+	allow_registration, reg_err := get_app_registration_enabled(app)
+	if reg_err != nil {
+		log.errorf("failed to load registration setting: %v", reg_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
 	body, body_ok := http.body_parser_collect(ctx)
 	if !body_ok {
 		ctx.res.status = .Bad_Request
-		respond_html_no_store(ctx, render_login("", "Invalid request body."))
+		respond_html_no_store(ctx, render_login("", "Invalid request body.", nil, allow_registration))
 		return
 	}
 
 	form, form_ok := http.body_url_encoded(string(body))
 	if !form_ok {
 		ctx.res.status = .Bad_Request
-		respond_html_no_store(ctx, render_login("", "Invalid form submission."))
+		respond_html_no_store(ctx, render_login("", "Invalid form submission.", nil, allow_registration))
 		return
 	}
 
@@ -877,7 +1037,7 @@ handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	if len(identifier) == 0 || len(password) == 0 {
 		ctx.res.status = .Unauthorized
-		respond_html_no_store(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
+		respond_html_no_store(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials), nil, allow_registration))
 		return
 	}
 
@@ -894,7 +1054,7 @@ handle_login_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	if !found || !verify_password(password, user.password_hash) {
 		ctx.res.status = .Unauthorized
-		respond_html_no_store(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials)))
+		respond_html_no_store(ctx, render_login(identifier, auth_failure_message(.Invalid_Credentials), nil, allow_registration))
 		return
 	}
 
@@ -919,12 +1079,38 @@ handle_signup_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		redirect_to(ctx, "/profile")
 		return
 	}
+	allow_registration, reg_err := get_app_registration_enabled(app)
+	if reg_err != nil {
+		log.errorf("failed to load registration setting: %v", reg_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	if !allow_registration {
+		ctx.res.status = .Forbidden
+		respond_html_no_store(ctx, render_signup_disabled())
+		return
+	}
 	respond_html_no_store(ctx, render_signup("", "", ""))
 }
 
 handle_signup_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	app := (^App)(user_data)
 	body, body_ok := http.body_parser_collect(ctx)
+
+	allow_registration, reg_err := get_app_registration_enabled(app)
+	if reg_err != nil {
+		log.errorf("failed to load registration setting: %v", reg_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	if !allow_registration {
+		ctx.res.status = .Forbidden
+		respond_html_no_store(ctx, render_signup_disabled())
+		return
+	}
+
 	if !body_ok {
 		ctx.res.status = .Bad_Request
 		respond_html_no_store(ctx, render_signup("", "", "Invalid request body."))
@@ -967,13 +1153,30 @@ handle_signup_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 
 	sync.mutex_lock(&app.mutex)
-	user, create_err := create_user(app.db, email, username, pw_hash, context.temp_allocator)
+	still_allowed, recheck_err := get_registration_enabled(app.db)
+	user: User
+	create_err: Auth_Error = nil
 	token := ""
 	sess_err: Auth_Error = nil
-	if create_err == nil {
-		token, sess_err = create_session(app.db, user.id, context.temp_allocator)
+	if recheck_err == nil && still_allowed {
+		user, create_err = create_user(app.db, email, username, pw_hash, context.temp_allocator)
+		if create_err == nil {
+			token, sess_err = create_session(app.db, user.id, context.temp_allocator)
+		}
 	}
 	sync.mutex_unlock(&app.mutex)
+
+	if recheck_err != nil {
+		log.errorf("failed to recheck registration setting: %v", recheck_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	if !still_allowed {
+		ctx.res.status = .Forbidden
+		respond_html_no_store(ctx, render_signup_disabled())
+		return
+	}
 
 	if create_err != nil {
 		if failure, is_failure := create_err.(Auth_Failure); is_failure {
@@ -1499,16 +1702,18 @@ handle_admin_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	sync.mutex_lock(&app.mutex)
 	stats, stats_err := get_admin_stats(app.db)
 	series_list, series_err := list_series(app.db, context.temp_allocator)
+	allow_registration, reg_err := get_registration_enabled(app.db)
+	users, users_err := list_users(app.db, context.temp_allocator)
 	sync.mutex_unlock(&app.mutex)
 
-	if stats_err != nil || series_err != nil {
-		log.errorf("failed to load admin page data: %v / %v", stats_err, series_err)
+	if stats_err != nil || series_err != nil || reg_err != nil || users_err != nil {
+		log.errorf("failed to load admin page data: %v / %v / %v / %v", stats_err, series_err, reg_err, users_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
 	}
 
-	respond_html_no_store(ctx, render_admin(&user, stats, "", false, series_list))
+	respond_html_no_store(ctx, render_admin(&user, stats, "", false, series_list, allow_registration, "", false, "", "", false, users))
 }
 
 handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
@@ -1535,6 +1740,8 @@ handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	added, scan_err := scan_library(app.db, app.library_dir, app.covers_dir)
 	stats, stats_err := get_admin_stats(app.db)
 	series_list, series_err := list_series(app.db, context.temp_allocator)
+	allow_registration, reg_err := get_registration_enabled(app.db)
+	users, users_err := list_users(app.db, context.temp_allocator)
 	sync.mutex_unlock(&app.mutex)
 
 	if stats_err != nil {
@@ -1542,6 +1749,12 @@ handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 	}
 	if series_err != nil {
 		log.errorf("failed to load series list after scan: %v", series_err)
+	}
+	if reg_err != nil {
+		log.errorf("failed to load registration setting after scan: %v", reg_err)
+	}
+	if users_err != nil {
+		log.errorf("failed to load users after scan: %v", users_err)
 	}
 
 	msg := ""
@@ -1564,7 +1777,228 @@ handle_admin_scan_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		return
 	}
 
-	respond_html_no_store(ctx, render_admin(&user, stats, msg, is_err, series_list))
+	respond_html_no_store(ctx, render_admin(&user, stats, msg, is_err, series_list, allow_registration, "", false, "", "", false, users))
+}
+
+handle_admin_registration_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	state_raw := http.route_param(ctx, "state")
+	enabled, state_ok := parse_registration_param(state_raw)
+	if !state_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	app := (^App)(user_data)
+	_, _ = http.body_parser_collect(ctx)
+
+	user, has_user := get_current_user(app, ctx)
+	if !has_user {
+		if is_datastar_request(ctx) {
+			ctx.res.status = .Unauthorized
+			http.respond_plain(ctx, "Unauthorized")
+		} else {
+			redirect_to(ctx, "/login")
+		}
+		return
+	}
+	if !user.is_admin {
+		ctx.res.status = .Forbidden
+		http.respond_plain(ctx, "Forbidden")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	set_err := set_registration_enabled(app.db, enabled)
+	sync.mutex_unlock(&app.mutex)
+
+	if set_err != nil {
+		log.errorf("failed to update registration setting: %v", set_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	if is_datastar_request(ctx) {
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_admin_registration_panel(enabled))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	redirect_to(ctx, "/admin")
+}
+
+handle_admin_users_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	body, body_ok := http.body_parser_collect(ctx)
+
+	user, has_user := get_current_user(app, ctx)
+	if !has_user {
+		redirect_to(ctx, "/login")
+		return
+	}
+	if !user.is_admin {
+		ctx.res.status = .Forbidden
+		http.respond_plain(ctx, "Forbidden")
+		return
+	}
+
+	if !body_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	form, form_ok := http.body_url_encoded(string(body))
+	if !form_ok {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	email := normalize_email(form["email"], context.temp_allocator)
+	username := strings.trim_space(form["username"])
+	password := form["password"]
+	is_admin_raw := strings.trim_space(form["is_admin"])
+	make_admin := is_admin_raw == "1" || strings.equal_fold(is_admin_raw, "on") || strings.equal_fold(is_admin_raw, "true")
+
+	validation_err := ""
+	if !validate_email(email) {
+		validation_err = auth_failure_message(.Invalid_Email)
+	} else if !validate_username(username) {
+		validation_err = auth_failure_message(.Invalid_Username)
+	} else if !validate_password(password) {
+		validation_err = auth_failure_message(.Invalid_Password)
+	}
+
+	if len(validation_err) > 0 {
+		sync.mutex_lock(&app.mutex)
+		stats, stats_err := get_admin_stats(app.db)
+		series_list, series_err := list_series(app.db, context.temp_allocator)
+		allow_registration, reg_err := get_registration_enabled(app.db)
+		users, users_err := list_users(app.db, context.temp_allocator)
+		sync.mutex_unlock(&app.mutex)
+
+		if stats_err != nil || series_err != nil || reg_err != nil || users_err != nil {
+			log.errorf("failed to load admin page data: %v / %v / %v / %v", stats_err, series_err, reg_err, users_err)
+			ctx.res.status = .Internal_Server_Error
+			http.respond_plain(ctx, "Internal Server Error")
+			return
+		}
+
+		ctx.res.status = .Bad_Request
+		respond_html_no_store(ctx, render_admin(&user, stats, "", false, series_list, allow_registration, validation_err, true, email, username, make_admin, users))
+		return
+	}
+
+	pw_hash, hash_err := hash_password(password, context.temp_allocator)
+	if hash_err != nil {
+		log.errorf("password hashing failed: %v", hash_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	created_user, create_err := create_user(app.db, email, username, pw_hash, context.temp_allocator, make_admin)
+	stats, stats_err := get_admin_stats(app.db)
+	series_list, series_err := list_series(app.db, context.temp_allocator)
+	allow_registration, reg_err := get_registration_enabled(app.db)
+	users, users_err := list_users(app.db, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if stats_err != nil || series_err != nil || reg_err != nil || users_err != nil {
+		log.errorf("failed to reload admin page data: %v / %v / %v / %v", stats_err, series_err, reg_err, users_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	if create_err != nil {
+		if failure, is_failure := create_err.(Auth_Failure); is_failure {
+			ctx.res.status = .Bad_Request
+			respond_html_no_store(ctx, render_admin(&user, stats, "", false, series_list, allow_registration, auth_failure_message(failure), true, email, username, make_admin, users))
+			return
+		}
+		log.errorf("admin create user failed: %v", create_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	msg := fmt.tprintf("Account @%s created.", created_user.username)
+	respond_html_no_store(ctx, render_admin(&user, stats, "", false, series_list, allow_registration, msg, false, "", "", false, users))
+}
+
+handle_admin_user_delete_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	target_id, id_ok := http.route_param_int(ctx, "id")
+	if !id_ok || target_id <= 0 {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	app := (^App)(user_data)
+	_, _ = http.body_parser_collect(ctx)
+
+	user, has_user := get_current_user(app, ctx)
+	if !has_user {
+		if is_datastar_request(ctx) {
+			ctx.res.status = .Unauthorized
+			http.respond_plain(ctx, "Unauthorized")
+		} else {
+			redirect_to(ctx, "/login")
+		}
+		return
+	}
+	if !user.is_admin {
+		ctx.res.status = .Forbidden
+		http.respond_plain(ctx, "Forbidden")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	_, del_err := delete_user(app.db, i64(target_id), user.id)
+	stats, stats_err := get_admin_stats(app.db)
+	series_list, series_err := list_series(app.db, context.temp_allocator)
+	allow_registration, reg_err := get_registration_enabled(app.db)
+	users, users_err := list_users(app.db, context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if stats_err != nil || series_err != nil || reg_err != nil || users_err != nil {
+		log.errorf("failed to reload admin page data after delete: %v / %v / %v / %v", stats_err, series_err, reg_err, users_err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+
+	msg := "Account deleted."
+	is_err := false
+	if del_err != nil {
+		if failure, is_failure := del_err.(Auth_Failure); is_failure {
+			msg = auth_failure_message(failure)
+			is_err = true
+		} else {
+			log.errorf("admin delete user %d failed: %v", target_id, del_err)
+			ctx.res.status = .Internal_Server_Error
+			http.respond_plain(ctx, "Internal Server Error")
+			return
+		}
+	}
+
+	if is_datastar_request(ctx) {
+		sb := strings.builder_make(context.temp_allocator)
+		sse_patch_elements(&sb, render_admin_scan_panel(stats, "", false))
+		sse_patch_elements(&sb, render_admin_users_panel(users, user.id, msg, is_err))
+		respond_sse(ctx, strings.to_string(sb))
+		return
+	}
+
+	if is_err {
+		ctx.res.status = .Bad_Request
+	}
+	respond_html_no_store(ctx, render_admin(&user, stats, "", false, series_list, allow_registration, "", false, "", "", false, users, msg, is_err))
 }
 
 handle_visibility_update :: proc(app: ^App, ctx: ^http.Ctx) -> (series: Series, ok: bool) {
@@ -1675,10 +2109,11 @@ handle_epub_asset :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 
 	sync.mutex_lock(&app.mutex)
 	vol, found, err := get_volume_detail(app.db, i64(volume_id), context.temp_allocator)
+	allow_registration, reg_err := get_registration_enabled(app.db)
 	sync.mutex_unlock(&app.mutex)
 
-	if err != nil {
-		log.errorf("failed to load volume %d: %v", volume_id, err)
+	if err != nil || reg_err != nil {
+		log.errorf("failed to load volume %d: %v / %v", volume_id, err, reg_err)
 		ctx.res.status = .Internal_Server_Error
 		http.respond_plain(ctx, "Internal Server Error")
 		return
@@ -1945,6 +2380,9 @@ run_server_mode :: proc() {
 	http.route_post(&r, "/profile/password", http.body_parser, http.handler(&app, handle_profile_password_post))
 	http.route_get(&r, "/admin", http.handler(&app, handle_admin_get))
 	http.route_post(&r, "/admin/scan", http.body_parser, http.handler(&app, handle_admin_scan_post))
+	http.route_post(&r, "/admin/settings/registration/:state", http.body_parser, http.handler(&app, handle_admin_registration_post))
+	http.route_post(&r, "/admin/users", http.body_parser, http.handler(&app, handle_admin_users_post))
+	http.route_post(&r, "/admin/users/:id/delete", http.body_parser, http.handler(&app, handle_admin_user_delete_post))
 	http.route_post(&r, "/admin/series/:id/visibility/:visibility", http.body_parser, http.handler(&app, handle_admin_series_visibility_post))
 	http.route_get(&r, "/favicon.ico", proc(ctx: ^http.Ctx) {
 		_ = http.set_header(ctx, .Cache_Control, "no-cache")

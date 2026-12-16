@@ -864,6 +864,24 @@ main {
 	border-color: var(--ctp-lavender);
 }
 
+.form-checkbox {
+	display: flex;
+	align-items: center;
+	gap: 0.55rem;
+	margin-bottom: 1rem;
+	font-size: 0.9rem;
+	color: var(--ctp-subtext1);
+	cursor: pointer;
+}
+
+.form-checkbox input[type="checkbox"] {
+	width: 1rem;
+	height: 1rem;
+	margin: 0;
+	accent-color: var(--ctp-mauve);
+	cursor: pointer;
+}
+
 .btn {
 	display: inline-flex;
 	align-items: center;
@@ -894,6 +912,20 @@ main {
 .btn-primary:hover {
 	background-color: var(--ctp-lavender);
 	border-color: var(--ctp-lavender);
+}
+
+.btn-danger {
+	padding: 0.4rem 0.85rem;
+	font-size: 0.85rem;
+	background-color: rgba(243, 139, 168, 0.14);
+	border-color: var(--ctp-red);
+	color: var(--ctp-red);
+}
+
+.btn-danger:hover {
+	background-color: var(--ctp-red);
+	border-color: var(--ctp-red);
+	color: var(--ctp-crust);
 }
 
 .alert {

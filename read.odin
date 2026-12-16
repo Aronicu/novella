@@ -719,6 +719,7 @@ render_read :: proc(
 	toc: []epub.Toc_Entry = nil,
 	chapters: []Chapter_Entry = nil,
 	progress_items: []Chapter_Progress = nil,
+	allow_registration: bool = true,
 ) -> string {
 	prev_html := `<span class="reader-prev"></span>`
 	if len(prev_href) > 0 {
@@ -748,7 +749,7 @@ render_read :: proc(
 		chapter_num,
 		logged_in_str,
 		completed_str,
-		render_site_header(user),
+		render_site_header(user, allow_registration),
 		toc_html,
 		vol.series_id,
 		escaped_series,

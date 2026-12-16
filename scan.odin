@@ -143,6 +143,10 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 		);
 		CREATE INDEX IF NOT EXISTS idx_user_progress_user_updated ON user_progress(user_id, updated_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_user_progress_user_volume ON user_progress(user_id, volume_id);
+		CREATE TABLE IF NOT EXISTS settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);
 	`)
 	if err != nil {
 		return err

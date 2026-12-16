@@ -13,6 +13,7 @@ import "sqlite3"
 
 SESSION_COOKIE_NAME :: "novella_session"
 SESSION_MAX_AGE_SECS :: 30 * 24 * 60 * 60
+SETTING_ALLOW_REGISTRATION :: "allow_registration"
 
 DEFAULT_ARGON2_PARAMS :: argon2id.Parameters{
 	memory_size = 19 * 1024,
@@ -29,6 +30,8 @@ Auth_Failure :: enum {
 	Invalid_Credentials,
 	Password_Mismatch,
 	User_Not_Found,
+	Cannot_Delete_Self,
+	Cannot_Delete_Last_Admin,
 }
 
 Auth_Error :: union {
@@ -239,7 +242,7 @@ generate_session_token :: proc(allocator := context.temp_allocator) -> (string, 
 	return strings.clone(string(encoded), allocator)
 }
 
-create_user :: proc(db: ^sqlite3.Sqlite3, raw_email: string, raw_username: string, password_hash: string, allocator := context.allocator) -> (user: User, err: Auth_Error) {
+create_user :: proc(db: ^sqlite3.Sqlite3, raw_email: string, raw_username: string, password_hash: string, allocator := context.allocator, force_admin := false) -> (user: User, err: Auth_Error) {
 	email := normalize_email(raw_email, context.allocator)
 	defer delete(email)
 	username := strings.trim_space(raw_username)
@@ -280,7 +283,7 @@ create_user :: proc(db: ^sqlite3.Sqlite3, raw_email: string, raw_username: strin
 		return {}, c_err
 	}
 
-	is_admin := user_count == 0
+	is_admin := force_admin || user_count == 0
 	now := time.to_unix_seconds(time.now())
 
 	ins_err := sqlite3.exec(
@@ -606,6 +609,117 @@ get_admin_stats :: proc(db: ^sqlite3.Sqlite3) -> (stats: Admin_Stats, err: sqlit
 	}, nil
 }
 
+destroy_users :: proc(users: []User, allocator := context.allocator) {
+	for u in users {
+		destroy_user(u, allocator)
+	}
+	delete(users, allocator)
+}
+
+list_users :: proc(db: ^sqlite3.Sqlite3, allocator := context.allocator) -> (users: []User, err: Auth_Error) {
+	rows, q_err := sqlite3.query_all(
+		db,
+		User,
+		"SELECT id, email, username, is_admin, created_at FROM users ORDER BY created_at ASC, id ASC;",
+		allocator = allocator,
+	)
+	if q_err != nil {
+		return nil, q_err
+	}
+	return rows, nil
+}
+
+delete_user :: proc(db: ^sqlite3.Sqlite3, target_user_id: i64, acting_user_id: i64) -> (deleted: bool, err: Auth_Error) {
+	if target_user_id <= 0 {
+		return false, Auth_Failure.User_Not_Found
+	}
+	if target_user_id == acting_user_id {
+		return false, Auth_Failure.Cannot_Delete_Self
+	}
+
+	if begin_err := sqlite3.exec(db, "BEGIN IMMEDIATE;"); begin_err != nil {
+		return false, begin_err
+	}
+	committed := false
+	defer if !committed {
+		_ = sqlite3.rollback(db)
+	}
+
+	target_is_admin, found, q_err := sqlite3.query_one(db, bool, "SELECT is_admin FROM users WHERE id = ?1;", target_user_id)
+	if q_err != nil {
+		return false, q_err
+	}
+	if !found {
+		return false, Auth_Failure.User_Not_Found
+	}
+
+	if target_is_admin {
+		admin_count, _, c_err := sqlite3.query_one(db, i64, "SELECT COUNT(*) FROM users WHERE is_admin = 1;")
+		if c_err != nil {
+			return false, c_err
+		}
+		if admin_count <= 1 {
+			return false, Auth_Failure.Cannot_Delete_Last_Admin
+		}
+	}
+
+	if err := sqlite3.exec(db, "DELETE FROM sessions WHERE user_id = ?1;", target_user_id); err != nil {
+		return false, err
+	}
+	if err := sqlite3.exec(db, "DELETE FROM user_hearts WHERE user_id = ?1;", target_user_id); err != nil {
+		return false, err
+	}
+	if err := sqlite3.exec(db, "DELETE FROM user_progress WHERE user_id = ?1;", target_user_id); err != nil {
+		return false, err
+	}
+	if err := sqlite3.exec(db, "DELETE FROM users WHERE id = ?1;", target_user_id); err != nil {
+		return false, err
+	}
+
+	if commit_err := sqlite3.commit(db); commit_err != nil {
+		return false, commit_err
+	}
+	committed = true
+	return true, nil
+}
+
+get_setting :: proc(db: ^sqlite3.Sqlite3, key: string, default_value: string, allocator := context.temp_allocator) -> (value: string, err: sqlite3.Error) {
+	stored, found, q_err := sqlite3.query_one(db, string, "SELECT value FROM settings WHERE key = ?1;", key, allocator = allocator)
+	if q_err != nil {
+		return "", q_err
+	}
+	if !found {
+		return strings.clone(default_value, allocator), nil
+	}
+	return stored, nil
+}
+
+set_setting :: proc(db: ^sqlite3.Sqlite3, key: string, value: string) -> sqlite3.Error {
+	return sqlite3.exec(
+		db,
+		"INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+		key,
+		value,
+	)
+}
+
+get_registration_enabled :: proc(db: ^sqlite3.Sqlite3) -> (enabled: bool, err: sqlite3.Error) {
+	stored, found, q_err := sqlite3.query_one(db, string, "SELECT value FROM settings WHERE key = ?1;", SETTING_ALLOW_REGISTRATION)
+	if q_err != nil {
+		return true, q_err
+	}
+	if !found {
+		return true, nil
+	}
+	defer delete(stored)
+	return stored == "1" || strings.equal_fold(stored, "true"), nil
+}
+
+set_registration_enabled :: proc(db: ^sqlite3.Sqlite3, enabled: bool) -> sqlite3.Error {
+	val := "1" if enabled else "0"
+	return set_setting(db, SETTING_ALLOW_REGISTRATION, val)
+}
+
 auth_failure_message :: proc(f: Auth_Failure) -> string {
 	switch f {
 	case .Invalid_Email:
@@ -624,6 +738,10 @@ auth_failure_message :: proc(f: Auth_Failure) -> string {
 		return "Passwords do not match."
 	case .User_Not_Found:
 		return "User account not found."
+	case .Cannot_Delete_Self:
+		return "You cannot delete your own account."
+	case .Cannot_Delete_Last_Admin:
+		return "Cannot delete the last admin account."
 	}
 	return "Authentication error."
 }

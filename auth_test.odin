@@ -488,3 +488,138 @@ test_series_visibility_and_admin_controls :: proc(t: ^testing.T) {
 	defer destroy_series_list(guest_list2)
 	testing.expect_value(t, len(guest_list2), 2)
 }
+
+@(test)
+test_registration_setting_and_manual_account_creation :: proc(t: ^testing.T) {
+	db, db_err := sqlite3.open(":memory:")
+	testing.expect_value(t, db_err, nil)
+	defer sqlite3.close(db)
+
+	testing.expect_value(t, init_db(db), nil)
+
+	reg_default, def_err := get_registration_enabled(db)
+	testing.expect_value(t, def_err, nil)
+	testing.expect_value(t, reg_default, true)
+
+	testing.expect_value(t, set_registration_enabled(db, false), nil)
+	reg_off, off_err := get_registration_enabled(db)
+	testing.expect_value(t, off_err, nil)
+	testing.expect_value(t, reg_off, false)
+
+	testing.expect_value(t, set_registration_enabled(db, true), nil)
+	reg_on, on_err := get_registration_enabled(db)
+	testing.expect_value(t, on_err, nil)
+	testing.expect_value(t, reg_on, true)
+
+	en_val, en_ok := parse_registration_param("Enabled")
+	testing.expect_value(t, en_ok, true)
+	testing.expect_value(t, en_val, true)
+
+	dis_val, dis_ok := parse_registration_param("disabled")
+	testing.expect_value(t, dis_ok, true)
+	testing.expect_value(t, dis_val, false)
+
+	_, bad_ok := parse_registration_param("maybe")
+	testing.expect_value(t, bad_ok, false)
+
+	pw_hash, h_err := hash_password("password123")
+	testing.expect_value(t, h_err, nil)
+	defer delete(pw_hash)
+
+	u1, err1 := create_user(db, "admin1@example.com", "admin1", pw_hash)
+	testing.expect_value(t, err1, nil)
+	defer destroy_user(u1)
+	testing.expect_value(t, u1.is_admin, true)
+
+	u2, err2 := create_user(db, "member@example.com", "member", pw_hash, force_admin = false)
+	testing.expect_value(t, err2, nil)
+	defer destroy_user(u2)
+	testing.expect_value(t, u2.is_admin, false)
+
+	u3, err3 := create_user(db, "admin2@example.com", "admin2", pw_hash, force_admin = true)
+	testing.expect_value(t, err3, nil)
+	defer destroy_user(u3)
+	testing.expect_value(t, u3.is_admin, true)
+
+	empty_series := [0]Series{}
+	guest_index_off := render_index(empty_series[:], nil, nil, false)
+	testing.expect(t, strings.contains(guest_index_off, `href="/login"`))
+	testing.expect(t, !strings.contains(guest_index_off, `href="/signup"`))
+
+	login_off := render_login("", "", nil, false)
+	testing.expect(t, !strings.contains(login_off, `href="/signup"`))
+
+	login_on := render_login("", "", nil, true)
+	testing.expect(t, strings.contains(login_on, `href="/signup"`))
+
+	signup_disabled := render_signup_disabled()
+	testing.expect(t, strings.contains(signup_disabled, `Registration Disabled`))
+	testing.expect(t, !strings.contains(signup_disabled, `action="/signup"`))
+	testing.expect(t, strings.contains(signup_disabled, `href="/login"`))
+
+	stats, st_err := get_admin_stats(db)
+	testing.expect_value(t, st_err, nil)
+	testing.expect_value(t, stats.user_count, i64(3))
+
+	admin_html_off := render_admin(&u1, stats, "", false, nil, false, "Account @member created.", false)
+	testing.expect(t, strings.contains(admin_html_off, `id="admin-registration-panel"`))
+	testing.expect(t, strings.contains(admin_html_off, `action="/admin/settings/registration/enabled"`))
+	testing.expect(t, strings.contains(admin_html_off, `action="/admin/settings/registration/disabled"`))
+	testing.expect(t, strings.contains(admin_html_off, `&#10003; Disabled`))
+	testing.expect(t, strings.contains(admin_html_off, `id="admin-create-user-panel"`))
+	testing.expect(t, strings.contains(admin_html_off, `action="/admin/users"`))
+	testing.expect(t, strings.contains(admin_html_off, `<details open>`))
+	testing.expect(t, strings.contains(admin_html_off, `Account @member created.`))
+
+	admin_html_on := render_admin(&u1, stats, "", false, nil, true)
+	testing.expect(t, strings.contains(admin_html_on, `&#10003; Enabled`))
+	testing.expect(t, !strings.contains(admin_html_on, `<details open>`))
+
+	users, lu_err := list_users(db)
+	testing.expect_value(t, lu_err, nil)
+	defer destroy_users(users)
+	testing.expect_value(t, len(users), 3)
+	testing.expect_value(t, users[0].username, "admin1")
+	testing.expect_value(t, users[1].username, "member")
+	testing.expect_value(t, users[2].username, "admin2")
+
+	admin_users_html := render_admin(&u1, stats, "", false, nil, true, "", false, "", "", false, users)
+	testing.expect(t, strings.contains(admin_users_html, `id="admin-users-panel"`))
+	testing.expect(t, strings.contains(admin_users_html, `id="admin-user-row-1"`))
+	testing.expect(t, strings.contains(admin_users_html, `>You</span>`))
+	testing.expect(t, strings.contains(admin_users_html, `action="/admin/users/2/delete"`))
+	testing.expect(t, strings.contains(admin_users_html, `action="/admin/users/3/delete"`))
+	testing.expect(t, !strings.contains(admin_users_html, `action="/admin/users/1/delete"`))
+
+	_, self_err := delete_user(db, u1.id, u1.id)
+	testing.expect_value(t, self_err, Auth_Error(Auth_Failure.Cannot_Delete_Self))
+
+	_, missing_err := delete_user(db, 99999, u1.id)
+	testing.expect_value(t, missing_err, Auth_Error(Auth_Failure.User_Not_Found))
+
+	u2_tok, u2_tok_err := create_session(db, u2.id, context.allocator)
+	testing.expect_value(t, u2_tok_err, nil)
+	defer delete(u2_tok)
+
+	del_u2_ok, del_u2_err := delete_user(db, u2.id, u1.id)
+	testing.expect_value(t, del_u2_err, nil)
+	testing.expect_value(t, del_u2_ok, true)
+
+	_, u2_found, u2_find_err := get_user_by_id(db, u2.id)
+	testing.expect_value(t, u2_find_err, nil)
+	testing.expect_value(t, u2_found, false)
+
+	_, sess_found, sess_find_err := get_user_by_session_token(db, u2_tok, context.allocator)
+	testing.expect_value(t, sess_find_err, nil)
+	testing.expect_value(t, sess_found, false)
+
+	del_u3_ok, del_u3_err := delete_user(db, u3.id, u1.id)
+	testing.expect_value(t, del_u3_err, nil)
+	testing.expect_value(t, del_u3_ok, true)
+
+	users_after, lua_err := list_users(db)
+	testing.expect_value(t, lua_err, nil)
+	defer destroy_users(users_after)
+	testing.expect_value(t, len(users_after), 1)
+	testing.expect_value(t, users_after[0].id, u1.id)
+}
