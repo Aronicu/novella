@@ -26,11 +26,11 @@ jobs:
         uses: laytan/setup-odin@v2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
-          release: latest
+          release: nightly
 
       - name: Build Windows executable
         shell: cmd
-        run: build.bat release
+        run: call build.bat release
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@v4
