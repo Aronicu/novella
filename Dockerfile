@@ -23,8 +23,14 @@ RUN git clone --depth=1 --branch master https://github.com/odin-lang/Odin.git /o
     && cd /opt/odin \
     && ./build_odin.sh release
 
+ARG NOVELLA_REF=""
+
 RUN git lfs install --skip-repo \
-    && git clone --depth=1 https://github.com/Aronicu/novella.git /src/novella \
+    && if [ -n "$NOVELLA_REF" ]; then \
+        git clone --depth=1 --branch "$NOVELLA_REF" https://github.com/Aronicu/novella.git /src/novella; \
+    else \
+        git clone --depth=1 https://github.com/Aronicu/novella.git /src/novella; \
+    fi \
     && git -C /src/novella lfs pull
 
 WORKDIR /src/novella
