@@ -2324,11 +2324,21 @@ run_server_mode :: proc() {
 	http.route_post(&r, "/admin/series/:id/delete", http.body_parser, http.handler(&app, handle_admin_series_delete_post))
 	http.route_get(&r, "/favicon.ico", proc(ctx: ^http.Ctx) {
 		_ = http.set_header(ctx, .Cache_Control, "no-cache")
-		http.respond_file_path(ctx, "static/icon.ico")
+		http.respond_file_content(ctx, "icon.ico", STATIC_ICON_ICO)
 	})
 	http.route_get(&r, "/static/*", proc(ctx: ^http.Ctx) {
 		_ = http.set_header(ctx, .Cache_Control, "no-cache")
-		http.respond_dir(ctx, "static", http.route_suffix(ctx))
+		suffix := http.route_suffix(ctx)
+		if name, data, ok := lookup_embedded_static_asset(suffix); ok {
+			http.respond_file_content(ctx, name, data)
+			return
+		}
+		if cover_path, is_cover := extract_cover_route_path(suffix); is_cover {
+			http.respond_dir(ctx, "static/covers", cover_path)
+			return
+		}
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
 	})
 
 	s := http.server_make({
@@ -2373,6 +2383,10 @@ run_server_mode :: proc() {
 }
 
 main :: proc() {
+	portable := false
+	force_install := false
+	uninstall := false
+	quiet := false
 	for arg in os.args[1:] {
 		if arg == "--server" {
 			run_server_mode()
@@ -2380,6 +2394,25 @@ main :: proc() {
 		}
 		if arg == "--scan" {
 			run_scan_mode()
+			return
+		}
+		if arg == "--portable" {
+			portable = true
+		} else if arg == "--install" {
+			force_install = true
+		} else if arg == "--uninstall" {
+			uninstall = true
+		} else if arg == "--quiet" {
+			quiet = true
+		}
+	}
+	if uninstall {
+		run_uninstaller(quiet)
+		return
+	}
+	if !portable && should_run_installer(force_install) {
+		action := run_installer()
+		if action != .Run_Portable {
 			return
 		}
 	}
