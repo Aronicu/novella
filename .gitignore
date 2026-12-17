@@ -1,5 +1,6 @@
 library/
 static/covers/
+build/
 novella.db
 novella.json
 novella.log

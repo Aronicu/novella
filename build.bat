@@ -5,22 +5,26 @@ set MODE=%~1
 if "%MODE%"=="" set MODE=release
 
 if /I "%MODE%"=="release" (
-    odin build . -out:novella.exe -o:speed -subsystem:windows -resource:novella.rc
+    if not exist build mkdir build
+    odin build . -out:build\novella.exe -o:speed -subsystem:windows -resource:novella.rc
     exit /b %ERRORLEVEL%
 )
 
 if /I "%MODE%"=="debug" (
-    odin build . -out:novella.exe -debug -o:none -subsystem:windows -resource:novella.rc
+    if not exist build mkdir build
+    odin build . -out:build\novella.exe -debug -o:none -subsystem:windows -resource:novella.rc
     exit /b %ERRORLEVEL%
 )
 
 if /I "%MODE%"=="console" (
-    odin build . -out:novella.exe -debug -o:none -subsystem:console -resource:novella.rc
+    if not exist build mkdir build
+    odin build . -out:build\novella.exe -debug -o:none -subsystem:console -resource:novella.rc
     exit /b %ERRORLEVEL%
 )
 
 if /I "%MODE%"=="test" (
-    odin test . -out:novella_test.exe
+    if not exist build mkdir build
+    odin test . -out:build\novella_test.exe
     exit /b %ERRORLEVEL%
 )
 
