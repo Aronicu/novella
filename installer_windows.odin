@@ -190,16 +190,16 @@ unregister_uninstall_entry :: proc() -> bool {
 create_windows_shortcut :: proc(lnk_path: string, target_exe: string, working_dir: string, description: string) -> bool {
 	raw_sl: rawptr
 	hr := win.CoCreateInstance(
-		win.CLSID_ShellLink,
+		CLSID_ShellLink,
 		nil,
 		win.CLSCTX_INPROC_SERVER,
-		win.IID_IShellLinkW,
+		IID_IShellLinkW,
 		&raw_sl,
 	)
 	if hr < 0 || raw_sl == nil {
 		return false
 	}
-	sl := (^win.IShellLinkW)(raw_sl)
+	sl := (^IShellLinkW)(raw_sl)
 	defer sl->Release()
 
 	if sl->SetPath(win.utf8_to_wstring(target_exe, context.temp_allocator)) < 0 {
@@ -210,10 +210,10 @@ create_windows_shortcut :: proc(lnk_path: string, target_exe: string, working_di
 	_ = sl->SetIconLocation(win.utf8_to_wstring(target_exe, context.temp_allocator), 0)
 
 	raw_pf: rawptr
-	if sl->QueryInterface(win.IID_IPersistFile, &raw_pf) < 0 || raw_pf == nil {
+	if sl->QueryInterface(IID_IPersistFile, &raw_pf) < 0 || raw_pf == nil {
 		return false
 	}
-	pf := (^win.IPersistFile)(raw_pf)
+	pf := (^IPersistFile)(raw_pf)
 	defer pf->Release()
 
 	return pf->Save(win.utf8_to_wstring(lnk_path, context.temp_allocator), win.TRUE) >= 0
