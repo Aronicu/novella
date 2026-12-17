@@ -862,7 +862,7 @@ scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir 
 		return 0, init_err
 	}
 
-	if mk_err := os.make_directory_all(covers_dir); mk_err != nil {
+	if mk_err := ensure_dir_all(covers_dir); mk_err != nil {
 		return 0, mk_err
 	}
 

@@ -377,7 +377,7 @@ load_upload_session :: proc(staging_root: string, upload_id: string, allocator :
 }
 
 create_upload_session :: proc(staging_root: string, series_id: i64 = 0, allocator := context.allocator) -> (sess: Upload_Session, err: Upload_Error) {
-	if mk_err := os.make_directory_all(staging_root); mk_err != nil {
+	if mk_err := ensure_dir_all(staging_root); mk_err != nil {
 		return {}, mk_err
 	}
 
@@ -393,11 +393,11 @@ create_upload_session :: proc(staging_root: string, series_id: i64 = 0, allocato
 	covers_dir := fmt.aprintf("%s/covers", sess_dir)
 	defer delete(covers_dir)
 
-	if mk_err := os.make_directory_all(files_dir); mk_err != nil {
+	if mk_err := ensure_dir_all(files_dir); mk_err != nil {
 		delete(id, allocator)
 		return {}, mk_err
 	}
-	if mk_err := os.make_directory_all(covers_dir); mk_err != nil {
+	if mk_err := ensure_dir_all(covers_dir); mk_err != nil {
 		delete(id, allocator)
 		_ = os.remove_all(sess_dir)
 		return {}, mk_err
@@ -1001,7 +1001,7 @@ move_staged_cover_to_covers_dir :: proc(
 	if !os.exists(src) {
 		return "", nil
 	}
-	if mk_err := os.make_directory_all(covers_dir); mk_err != nil {
+	if mk_err := ensure_dir_all(covers_dir); mk_err != nil {
 		return "", mk_err
 	}
 	clean_covers := strings.trim_right(covers_dir, "/\\")
@@ -1082,7 +1082,7 @@ publish_upload_session :: proc(
 	series_dir := fmt.aprintf("%s/%s", clean_lib, dir_name)
 	defer delete(series_dir)
 
-	if mk_err := os.make_directory_all(series_dir); mk_err != nil {
+	if mk_err := ensure_dir_all(series_dir); mk_err != nil {
 		return {}, mk_err
 	}
 
@@ -1247,7 +1247,7 @@ ensure_series_directory :: proc(db: ^sqlite3.Sqlite3, library_dir: string, s: ^S
 
 	new_dir_name := unique_dir_name(clean_lib, s.name)
 	series_dir := fmt.tprintf("%s/%s", clean_lib, new_dir_name)
-	if mk_err := os.make_directory_all(series_dir); mk_err != nil {
+	if mk_err := ensure_dir_all(series_dir); mk_err != nil {
 		delete(new_dir_name)
 		return "", mk_err
 	}

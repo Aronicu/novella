@@ -2212,7 +2212,7 @@ run_scan_mode :: proc() {
 
 	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir)
 	defer delete(lib_dir)
-	_ = os.make_directory_all(lib_dir)
+	_ = ensure_dir_all(lib_dir)
 
 	db, db_err := sqlite3.open("novella.db")
 	if db_err != nil {
@@ -2252,7 +2252,7 @@ run_server_mode :: proc() {
 
 	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir)
 	defer delete(lib_dir)
-	_ = os.make_directory_all(lib_dir)
+	_ = ensure_dir_all(lib_dir)
 
 	out_lock: sync.Mutex
 

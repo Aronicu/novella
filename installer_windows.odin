@@ -359,7 +359,7 @@ perform_install :: proc(dlg: ^Installer_Dialog_State) -> bool {
 		return false
 	}
 
-	if mk_err := os.make_directory_all(dlg.install_dir); mk_err != nil {
+	if mk_err := ensure_dir_all(dlg.install_dir); mk_err != nil {
 		show_installer_message(
 			dlg.hwnd,
 			"Install Novella",

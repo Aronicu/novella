@@ -63,3 +63,20 @@ test_config_validation_and_paths :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(abs, "D:"))
 	testing.expect(t, strings.has_suffix(abs, "MyBooks"))
 }
+
+@(test)
+test_ensure_dir_all :: proc(t: ^testing.T) {
+	base := ".test_ensure_dir_all_root"
+	_ = os.remove_all(base)
+	defer os.remove_all(base)
+
+	nested := ".test_ensure_dir_all_root/a/b/c"
+	testing.expect_value(t, ensure_dir_all(nested), nil)
+	testing.expect(t, os.is_dir(nested))
+	testing.expect_value(t, ensure_dir_all(nested), nil)
+
+	file_path := ".test_ensure_dir_all_root/a/file.txt"
+	testing.expect_value(t, os.write_entire_file(file_path, transmute([]u8)string("hi")), nil)
+	testing.expect(t, ensure_dir_all(file_path) != nil)
+	testing.expect(t, ensure_dir_all("") != nil)
+}

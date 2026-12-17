@@ -763,7 +763,7 @@ open_website :: proc(state: ^Tray_State) {
 
 open_library_folder :: proc(state: ^Tray_State) {
 	lib_dir := resolve_path_from_base(state.exe_dir, state.cfg.library_dir, context.temp_allocator)
-	_ = os.make_directory_all(lib_dir)
+	_ = ensure_dir_all(lib_dir)
 	_ = win.ShellExecuteW(
 		nil,
 		nil,

@@ -124,6 +124,45 @@ log_file_path :: proc(exe_dir: string, allocator := context.allocator) -> string
 	return resolve_path_from_base(exe_dir, LOG_FILENAME, allocator)
 }
 
+ensure_dir_all :: proc(path: string) -> os.Error {
+	if len(path) == 0 {
+		return .Invalid_Path
+	}
+
+	clean, clean_err := filepath.clean(path, context.allocator)
+	defer if clean_err == nil {
+		delete(clean)
+	}
+	target := clean if clean_err == nil else path
+	if os.is_dir(target) {
+		return nil
+	}
+
+	missing := make([dynamic]string)
+	defer delete(missing)
+
+	cur := target
+	for len(cur) > 0 && cur != "." {
+		if os.is_dir(cur) {
+			break
+		}
+		append(&missing, cur)
+		parent := os.dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+
+	for i := len(missing) - 1; i >= 0; i -= 1 {
+		mk_err := os.make_directory(missing[i])
+		if mk_err != nil && !os.is_dir(missing[i]) {
+			return mk_err
+		}
+	}
+	return nil
+}
+
 load_config :: proc(path: string, allocator := context.allocator) -> (cfg: Config, loaded_from_file: bool) {
 	cfg = default_config(allocator)
 	data, read_err := os.read_entire_file_from_path(path, context.temp_allocator)

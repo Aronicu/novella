@@ -152,7 +152,7 @@ props_handle_save :: proc(dlg: ^Props_Dialog_State) {
 	}
 
 	resolved_lib := resolve_path_from_base(dlg.tray.exe_dir, new_cfg.library_dir, context.temp_allocator)
-	if mk_err := os.make_directory_all(resolved_lib); mk_err != nil {
+	if mk_err := ensure_dir_all(resolved_lib); mk_err != nil {
 		show_props_error(dlg.hwnd, fmt.tprintf("Could not access or create library folder: %v", mk_err))
 		return
 	}
