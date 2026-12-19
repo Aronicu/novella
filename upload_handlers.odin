@@ -32,16 +32,17 @@ UPLOAD_REVIEW_TEMPLATE :: #load("views/admin_upload_review.html", string)
 SERIES_EDIT_TEMPLATE :: #load("views/admin_series_edit.html", string)
 
 Stream_Upload_State :: struct {
-	app:          ^App,
-	upload_id:    string,
-	orig_name:    string,
-	content_type: string,
-	temp_path:    string,
-	file:         ^os.File,
+	app:           ^App,
+	upload_id:     string,
+	orig_name:     string,
+	content_type:  string,
+	cover_target:  string,
+	temp_path:     string,
+	file:          ^os.File,
 	bytes_written: i64,
-	write_failed: bool,
-	is_cover:     bool,
-	consumed:     bool,
+	write_failed:  bool,
+	is_cover:      bool,
+	consumed:      bool,
 }
 
 require_admin_json :: proc(app: ^App, ctx: ^http.Ctx) -> (user: User, ok: bool) {
@@ -240,11 +241,13 @@ begin_stream_upload :: proc(app: ^App, ctx: ^http.Ctx, is_cover: bool) {
 	}
 
 	ct, _ := http.get_header(ctx, .Content_Type)
+	target, _ := http.query_get(ctx, "target", context.temp_allocator)
 	state, add_err := http.context_add(ctx, Stream_Upload_State{
 		app          = app,
 		upload_id    = strings.clone(upload_id, tx_alloc),
 		orig_name    = strings.clone(base_name, tx_alloc),
 		content_type = strings.clone(ct, tx_alloc),
+		cover_target = strings.clone(target, tx_alloc),
 		temp_path    = temp_path,
 		file         = f,
 		is_cover     = is_cover,
@@ -346,16 +349,18 @@ stream_upload_on_body :: proc(ctx: ^http.Ctx, chunk: []byte, is_partial: bool) {
 		}
 		state.consumed = true
 
-		sync.mutex_lock(&app.upload_mutex)
-		found, set_err := set_session_custom_cover(app.staging_dir, state.upload_id, cover_file)
-		sync.mutex_unlock(&app.upload_mutex)
-		if set_err != nil || !found {
-			ctx.res.status = .Internal_Server_Error
-			_ = http.respond_json(ctx, struct {
-				ok:    bool   `json:"ok"`,
-				error: string `json:"error"`,
-			}{ok = false, error = "Failed to update session cover."})
-			return
+		if state.cover_target != "volume" {
+			sync.mutex_lock(&app.upload_mutex)
+			found, set_err := set_session_custom_cover(app.staging_dir, state.upload_id, cover_file)
+			sync.mutex_unlock(&app.upload_mutex)
+			if set_err != nil || !found {
+				ctx.res.status = .Internal_Server_Error
+				_ = http.respond_json(ctx, struct {
+					ok:    bool   `json:"ok"`,
+					error: string `json:"error"`,
+				}{ok = false, error = "Failed to update session cover."})
+				return
+			}
 		}
 
 		cover_url_str := fmt.tprintf("/admin/uploads/%s/cover/%s", state.upload_id, cover_file)
@@ -377,6 +382,7 @@ stream_upload_on_body :: proc(ctx: ^http.Ctx, chunk: []byte, is_partial: bool) {
 		display_name: string `json:"display_name"`,
 		author:       string `json:"author"`,
 		cover_url:    string `json:"cover_url"`,
+		has_cover:    bool   `json:"has_cover"`,
 		size:         i64    `json:"size"`,
 	}
 
@@ -457,7 +463,8 @@ stream_upload_on_body :: proc(ctx: ^http.Ctx, chunk: []byte, is_partial: bool) {
 	resp_vols := make([]Staged_Volume_Resp, len(added_vols), context.temp_allocator)
 	for v, i in added_vols {
 		cov := COVER_FALLBACK_URL
-		if len(v.cover_file) > 0 {
+		has_cov := len(v.cover_file) > 0
+		if has_cov {
 			cov = fmt.tprintf("/admin/uploads/%s/cover/%s", state.upload_id, v.cover_file)
 		}
 		resp_vols[i] = Staged_Volume_Resp{
@@ -466,6 +473,7 @@ stream_upload_on_body :: proc(ctx: ^http.Ctx, chunk: []byte, is_partial: bool) {
 			display_name = v.display_name,
 			author       = v.author,
 			cover_url    = cov,
+			has_cover    = has_cov,
 			size         = v.size,
 		}
 	}
@@ -569,6 +577,7 @@ render_upload_review_page :: proc(user: ^User, sess: Upload_Session, dup_series_
 		display_name: string `json:"display_name"`,
 		author:       string `json:"author"`,
 		cover_url:    string `json:"cover_url"`,
+		has_cover:    bool   `json:"has_cover"`,
 		size:         i64    `json:"size"`,
 	}
 
@@ -578,17 +587,24 @@ render_upload_review_page :: proc(user: ^User, sess: Upload_Session, dup_series_
 		is_private:        bool            `json:"is_private"`,
 		cover_mode:        string          `json:"cover_mode"`,
 		cover_ref:         string          `json:"cover_ref"`,
+		cover_author:      string          `json:"cover_author"`,
+		default_author:    string          `json:"default_author"`,
 		custom_cover_url:  string          `json:"custom_cover_url"`,
 		duplicate_id:      i64             `json:"duplicate_id"`,
 		fallback_cover:    string          `json:"fallback_cover"`,
 		volumes:           []Review_Vol_JS `json:"volumes"`,
 	}
 
+	default_author := ""
 	vols := make([]Review_Vol_JS, len(sess.volumes), context.temp_allocator)
 	for v, i in sess.volumes {
 		cov := COVER_FALLBACK_URL
-		if len(v.cover_file) > 0 {
+		has_cov := len(v.cover_file) > 0
+		if has_cov {
 			cov = fmt.tprintf("/admin/uploads/%s/cover/%s", sess.id, v.cover_file)
+		}
+		if len(strings.trim_space(v.author)) > 0 {
+			default_author = v.author
 		}
 		vols[i] = Review_Vol_JS{
 			id           = v.id,
@@ -596,6 +612,7 @@ render_upload_review_page :: proc(user: ^User, sess: Upload_Session, dup_series_
 			display_name = v.display_name,
 			author       = v.author,
 			cover_url    = cov,
+			has_cover    = has_cov,
 			size         = v.size,
 		}
 	}
@@ -611,6 +628,8 @@ render_upload_review_page :: proc(user: ^User, sess: Upload_Session, dup_series_
 		is_private       = sess.is_private,
 		cover_mode       = sess.cover_mode if len(sess.cover_mode) > 0 else "latest",
 		cover_ref        = sess.cover_ref,
+		cover_author     = "",
+		default_author   = default_author,
 		custom_cover_url = custom_cov_url,
 		duplicate_id     = dup_series_id,
 		fallback_cover   = COVER_FALLBACK_URL,
@@ -773,6 +792,7 @@ render_series_edit_page :: proc(user: ^User, s: Series) -> string {
 		display_name: string `json:"display_name"`,
 		author:       string `json:"author"`,
 		cover_url:    string `json:"cover_url"`,
+		has_cover:    bool   `json:"has_cover"`,
 	}
 
 	Edit_Init_JS :: struct {
@@ -781,13 +801,19 @@ render_series_edit_page :: proc(user: ^User, s: Series) -> string {
 		is_private:       bool          `json:"is_private"`,
 		cover_mode:       string        `json:"cover_mode"`,
 		cover_ref:        string        `json:"cover_ref"`,
+		cover_author:     string        `json:"cover_author"`,
+		default_author:   string        `json:"default_author"`,
 		custom_cover_url: string        `json:"custom_cover_url"`,
 		fallback_cover:   string        `json:"fallback_cover"`,
 		volumes:          []Edit_Vol_JS `json:"volumes"`,
 	}
 
+	default_author := s.author
 	vols := make([]Edit_Vol_JS, len(s.volumes), context.temp_allocator)
 	for v, i in s.volumes {
+		if len(strings.trim_space(v.author)) > 0 {
+			default_author = v.author
+		}
 		vols[i] = Edit_Vol_JS{
 			kind         = "existing",
 			id           = v.id,
@@ -796,6 +822,7 @@ render_series_edit_page :: proc(user: ^User, s: Series) -> string {
 			display_name = v.name,
 			author       = v.author,
 			cover_url    = cover_url_or_fallback(v.cover_path),
+			has_cover    = len(v.cover_path) > 0,
 		}
 	}
 
@@ -803,8 +830,14 @@ render_series_edit_page :: proc(user: ^User, s: Series) -> string {
 	cover_ref := ""
 	custom_cover_url := ""
 	if len(s.custom_cover_path) > 0 {
-		cover_mode = "custom"
 		custom_cover_url = cover_url(s.custom_cover_path)
+		if s.cover_mode == "title_author" {
+			cover_mode = "title_author"
+		} else if s.cover_mode == "epub_image" {
+			cover_mode = "epub_image"
+		} else {
+			cover_mode = "custom"
+		}
 	} else if s.cover_volume_id > 0 {
 		cover_mode = "volume"
 		cover_ref = fmt.tprintf("vol:%d", s.cover_volume_id)
@@ -816,6 +849,8 @@ render_series_edit_page :: proc(user: ^User, s: Series) -> string {
 		is_private       = s.is_private,
 		cover_mode       = cover_mode,
 		cover_ref        = cover_ref,
+		cover_author     = s.cover_author,
+		default_author   = default_author,
 		custom_cover_url = custom_cover_url,
 		fallback_cover   = COVER_FALLBACK_URL,
 		volumes          = vols,
@@ -989,4 +1024,253 @@ handle_admin_series_delete_post :: proc(user_data: rawptr, ctx: ^http.Ctx) {
 		ok       = true,
 		redirect = "/admin",
 	})
+}
+
+encode_query_value :: proc(s: string, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(0, len(s), allocator)
+	for i := 0; i < len(s); i += 1 {
+		b := s[i]
+		is_safe := (b >= 'a' && b <= 'z') ||
+			(b >= 'A' && b <= 'Z') ||
+			(b >= '0' && b <= '9') ||
+			b == '-' || b == '_' || b == '.' || b == '~'
+		if is_safe {
+			strings.write_byte(&sb, b)
+		} else {
+			fmt.sbprintf(&sb, "%%%02X", b)
+		}
+	}
+	return strings.to_string(sb)
+}
+
+respond_epub_image :: proc(ctx: ^http.Ctx, epub_path: string, image_path: string) {
+	data, media_type, found, err := read_epub_image_bytes(epub_path, image_path, context.temp_allocator)
+	if err != nil {
+		log.errorf("failed to read epub image %s from %s: %v", image_path, epub_path, err)
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	if !found || len(data) == 0 {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return
+	}
+	_ = http.set_header(ctx, .Cache_Control, "private, max-age=300")
+	_ = http.headers_set(&ctx.res.headers, "X-Content-Type-Options", "nosniff")
+	_ = http.headers_set(&ctx.res.headers, "Content-Security-Policy", "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'")
+	if len(media_type) > 0 {
+		_ = http.headers_set(&ctx.res.headers, "Content-Type", media_type)
+	}
+	http.respond_file_content(ctx, archive_path_base(image_path), data)
+}
+
+handle_admin_cover_preview_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	if _, ok := require_admin_page(app, ctx); !ok {
+		return
+	}
+
+	title, _ := http.query_get(ctx, "title", context.temp_allocator)
+	author, _ := http.query_get(ctx, "author", context.temp_allocator)
+	svg := generate_title_author_cover_svg(title, author, context.temp_allocator)
+
+	_ = http.set_header(ctx, .Cache_Control, "no-store")
+	_ = http.headers_set(&ctx.res.headers, "X-Content-Type-Options", "nosniff")
+	_ = http.headers_set(&ctx.res.headers, "Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	_ = http.headers_set(&ctx.res.headers, "Content-Type", "image/svg+xml; charset=utf-8")
+	http.respond_file_content(ctx, "cover.svg", transmute([]u8)svg)
+}
+
+handle_admin_upload_volume_images_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	if _, ok := require_admin_json(app, ctx); !ok {
+		return
+	}
+
+	upload_id := http.route_param(ctx, "id")
+	vol_id := http.route_param(ctx, "vol_id")
+	if !is_valid_hex_id(upload_id) || !is_valid_hex_id(vol_id) {
+		ctx.res.status = .Bad_Request
+		_ = http.respond_json(ctx, struct {
+			ok:    bool   `json:"ok"`,
+			error: string `json:"error"`,
+		}{ok = false, error = "Invalid parameters."})
+		return
+	}
+
+	sess_dir := upload_session_dir(app.staging_dir, upload_id, context.temp_allocator)
+	epub_path := fmt.tprintf("%s/files/%s.epub", sess_dir, vol_id)
+	if !os.exists(epub_path) {
+		ctx.res.status = .Not_Found
+		_ = http.respond_json(ctx, struct {
+			ok:    bool   `json:"ok"`,
+			error: string `json:"error"`,
+		}{ok = false, error = "Volume not found."})
+		return
+	}
+
+	images, err := list_epub_images(epub_path, context.temp_allocator)
+	if err != nil {
+		log.errorf("failed to list images for staged volume %s: %v", vol_id, err)
+		ctx.res.status = .Internal_Server_Error
+		_ = http.respond_json(ctx, struct {
+			ok:    bool   `json:"ok"`,
+			error: string `json:"error"`,
+		}{ok = false, error = "Failed to read EPUB images."})
+		return
+	}
+
+	Image_Item_Resp :: struct {
+		path: string `json:"path"`,
+		name: string `json:"name"`,
+		url:  string `json:"url"`,
+	}
+
+	items := make([]Image_Item_Resp, len(images), context.temp_allocator)
+	for img, i in images {
+		items[i] = Image_Item_Resp{
+			path = img.path,
+			name = img.name,
+			url  = fmt.tprintf("/admin/uploads/%s/volumes/%s/image?path=%s", upload_id, vol_id, encode_query_value(img.path, context.temp_allocator)),
+		}
+	}
+
+	_ = http.respond_json(ctx, struct {
+		ok:     bool              `json:"ok"`,
+		images: []Image_Item_Resp `json:"images"`,
+	}{
+		ok     = true,
+		images = items,
+	})
+}
+
+handle_admin_upload_volume_image_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	if _, ok := require_admin_page(app, ctx); !ok {
+		return
+	}
+
+	upload_id := http.route_param(ctx, "id")
+	vol_id := http.route_param(ctx, "vol_id")
+	image_path, has_path := http.query_get(ctx, "path", context.temp_allocator)
+	if !is_valid_hex_id(upload_id) || !is_valid_hex_id(vol_id) || !has_path || len(image_path) == 0 {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	sess_dir := upload_session_dir(app.staging_dir, upload_id, context.temp_allocator)
+	epub_path := fmt.tprintf("%s/files/%s.epub", sess_dir, vol_id)
+	if !os.exists(epub_path) {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return
+	}
+
+	respond_epub_image(ctx, epub_path, image_path)
+}
+
+handle_admin_volume_images_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	if _, ok := require_admin_json(app, ctx); !ok {
+		return
+	}
+
+	vol_id, id_ok := http.route_param_int(ctx, "vol_id")
+	if !id_ok || vol_id <= 0 {
+		ctx.res.status = .Bad_Request
+		_ = http.respond_json(ctx, struct {
+			ok:    bool   `json:"ok"`,
+			error: string `json:"error"`,
+		}{ok = false, error = "Invalid volume id."})
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	vol, found, v_err := get_volume_detail(app.db, i64(vol_id), context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if v_err != nil {
+		ctx.res.status = .Internal_Server_Error
+		_ = http.respond_json(ctx, struct {
+			ok:    bool   `json:"ok"`,
+			error: string `json:"error"`,
+		}{ok = false, error = "Failed to load volume."})
+		return
+	}
+	if !found || !os.exists(vol.epub_path) {
+		ctx.res.status = .Not_Found
+		_ = http.respond_json(ctx, struct {
+			ok:    bool   `json:"ok"`,
+			error: string `json:"error"`,
+		}{ok = false, error = "Volume not found."})
+		return
+	}
+
+	images, err := list_epub_images(vol.epub_path, context.temp_allocator)
+	if err != nil {
+		log.errorf("failed to list images for volume %d: %v", vol_id, err)
+		ctx.res.status = .Internal_Server_Error
+		_ = http.respond_json(ctx, struct {
+			ok:    bool   `json:"ok"`,
+			error: string `json:"error"`,
+		}{ok = false, error = "Failed to read EPUB images."})
+		return
+	}
+
+	Image_Item_Resp :: struct {
+		path: string `json:"path"`,
+		name: string `json:"name"`,
+		url:  string `json:"url"`,
+	}
+
+	items := make([]Image_Item_Resp, len(images), context.temp_allocator)
+	for img, i in images {
+		items[i] = Image_Item_Resp{
+			path = img.path,
+			name = img.name,
+			url  = fmt.tprintf("/admin/volumes/%d/image?path=%s", vol_id, encode_query_value(img.path, context.temp_allocator)),
+		}
+	}
+
+	_ = http.respond_json(ctx, struct {
+		ok:     bool              `json:"ok"`,
+		images: []Image_Item_Resp `json:"images"`,
+	}{
+		ok     = true,
+		images = items,
+	})
+}
+
+handle_admin_volume_image_get :: proc(user_data: rawptr, ctx: ^http.Ctx) {
+	app := (^App)(user_data)
+	if _, ok := require_admin_page(app, ctx); !ok {
+		return
+	}
+
+	vol_id, id_ok := http.route_param_int(ctx, "vol_id")
+	image_path, has_path := http.query_get(ctx, "path", context.temp_allocator)
+	if !id_ok || vol_id <= 0 || !has_path || len(image_path) == 0 {
+		ctx.res.status = .Bad_Request
+		http.respond_plain(ctx, "Bad Request")
+		return
+	}
+
+	sync.mutex_lock(&app.mutex)
+	vol, found, v_err := get_volume_detail(app.db, i64(vol_id), context.temp_allocator)
+	sync.mutex_unlock(&app.mutex)
+
+	if v_err != nil {
+		ctx.res.status = .Internal_Server_Error
+		http.respond_plain(ctx, "Internal Server Error")
+		return
+	}
+	if !found || !os.exists(vol.epub_path) {
+		ctx.res.status = .Not_Found
+		http.respond_plain(ctx, "Not Found")
+		return
+	}
+
+	respond_epub_image(ctx, vol.epub_path, image_path)
 }

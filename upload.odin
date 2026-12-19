@@ -51,32 +51,44 @@ Upload_Session :: struct {
 }
 
 Publish_Volume_Input :: struct {
-	id:           string `json:"id"`,
-	display_name: string `json:"display_name"`,
+	id:               string `json:"id"`,
+	display_name:     string `json:"display_name"`,
+	cover_mode:       string `json:"cover_mode"`,
+	cover_image_path: string `json:"cover_image_path"`,
+	cover_file:       string `json:"cover_file"`,
+	cover_author:     string `json:"cover_author"`,
 }
 
 Publish_Upload_Input :: struct {
-	series_name: string                 `json:"series_name"`,
-	is_private:  bool                   `json:"is_private"`,
-	cover_mode:  string                 `json:"cover_mode"`,
-	cover_ref:   string                 `json:"cover_ref"`,
-	volumes:     []Publish_Volume_Input `json:"volumes"`,
+	series_name:      string                 `json:"series_name"`,
+	is_private:       bool                   `json:"is_private"`,
+	cover_mode:       string                 `json:"cover_mode"`,
+	cover_ref:        string                 `json:"cover_ref"`,
+	cover_image_path: string                 `json:"cover_image_path"`,
+	cover_author:     string                 `json:"cover_author"`,
+	volumes:          []Publish_Volume_Input `json:"volumes"`,
 }
 
 Edit_Volume_Input :: struct {
-	kind:         string `json:"kind"`,
-	id:           i64    `json:"id"`,
-	staged_id:    string `json:"staged_id"`,
-	display_name: string `json:"display_name"`,
+	kind:             string `json:"kind"`,
+	id:               i64    `json:"id"`,
+	staged_id:        string `json:"staged_id"`,
+	display_name:     string `json:"display_name"`,
+	cover_mode:       string `json:"cover_mode"`,
+	cover_image_path: string `json:"cover_image_path"`,
+	cover_file:       string `json:"cover_file"`,
+	cover_author:     string `json:"cover_author"`,
 }
 
 Edit_Series_Input :: struct {
-	series_name: string              `json:"series_name"`,
-	is_private:  bool                `json:"is_private"`,
-	cover_mode:  string              `json:"cover_mode"`,
-	cover_ref:   string              `json:"cover_ref"`,
-	upload_id:   string              `json:"upload_id"`,
-	volumes:     []Edit_Volume_Input `json:"volumes"`,
+	series_name:      string              `json:"series_name"`,
+	is_private:       bool                `json:"is_private"`,
+	cover_mode:       string              `json:"cover_mode"`,
+	cover_ref:        string              `json:"cover_ref"`,
+	cover_image_path: string              `json:"cover_image_path"`,
+	cover_author:     string              `json:"cover_author"`,
+	upload_id:        string              `json:"upload_id"`,
+	volumes:          []Edit_Volume_Input `json:"volumes"`,
 }
 
 STALE_UPLOAD_MAX_AGE_SECS :: i64(24 * 60 * 60)
@@ -1138,17 +1150,55 @@ publish_upload_session :: proc(
 			return {}, mv_err
 		}
 
-		dst_cover, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir)
-		if cov_err != nil {
-			_ = os.remove(dst_epub)
-			delete(dst_epub)
-			return {}, cov_err
-		}
-
 		vol_title := strings.trim_space(item.display_name)
 		if len(vol_title) == 0 {
 			vol_title = sv.display_name
 		}
+
+		dst_cover := ""
+		if item.cover_mode == "epub_image" && len(item.cover_image_path) > 0 {
+			extracted, found_img, ex_err := extract_epub_image_to_covers_dir(dst_epub, item.cover_image_path, covers_dir)
+			if ex_err != nil {
+				_ = os.remove(dst_epub)
+				delete(dst_epub)
+				return {}, ex_err
+			}
+			if !found_img {
+				_ = os.remove(dst_epub)
+				delete(dst_epub)
+				return {error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
+			}
+			dst_cover = extracted
+		} else if item.cover_mode == "custom" && len(item.cover_file) > 0 {
+			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir)
+			if cov_err != nil {
+				_ = os.remove(dst_epub)
+				delete(dst_epub)
+				return {}, cov_err
+			}
+			dst_cover = cc
+		} else if item.cover_mode == "title_author" {
+			vol_author := strings.trim_space(item.cover_author)
+			if len(vol_author) == 0 {
+				vol_author = sv.author
+			}
+			gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author)
+			if gen_err != nil {
+				_ = os.remove(dst_epub)
+				delete(dst_epub)
+				return {}, gen_err
+			}
+			dst_cover = gen_path
+		} else {
+			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir)
+			if cov_err != nil {
+				_ = os.remove(dst_epub)
+				delete(dst_epub)
+				return {}, cov_err
+			}
+			dst_cover = cc
+		}
+
 		append(&moved_vols, Moved_Vol{
 			staged_id  = sv.id,
 			name       = strings.clone(vol_title),
@@ -1159,12 +1209,59 @@ publish_upload_session :: proc(
 		})
 	}
 
+	resolved_series_author := ""
+	for i := len(moved_vols) - 1; i >= 0; i -= 1 {
+		if len(strings.trim_space(moved_vols[i].author)) > 0 {
+			resolved_series_author = moved_vols[i].author
+			break
+		}
+	}
+
+	final_cover_mode := "latest"
+	final_cover_author := ""
+
 	if input.cover_mode == "custom" && len(sess.custom_cover_file) > 0 {
 		cc, cc_err := move_staged_cover_to_covers_dir(sess_dir, sess.custom_cover_file, covers_dir)
 		if cc_err != nil {
 			return {}, cc_err
 		}
 		custom_cover_final = cc
+		final_cover_mode = "custom"
+	} else if input.cover_mode == "epub_image" && len(input.cover_image_path) > 0 {
+		target_epub := ""
+		for mv in moved_vols {
+			if mv.staged_id == input.cover_ref {
+				target_epub = mv.epub_path
+				break
+			}
+		}
+		if len(target_epub) == 0 && len(moved_vols) > 0 {
+			target_epub = moved_vols[len(moved_vols) - 1].epub_path
+		}
+		if len(target_epub) == 0 {
+			return {error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
+		}
+		extracted, found_img, ex_err := extract_epub_image_to_covers_dir(target_epub, input.cover_image_path, covers_dir)
+		if ex_err != nil {
+			return {}, ex_err
+		}
+		if !found_img {
+			return {error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
+		}
+		custom_cover_final = extracted
+		final_cover_mode = "epub_image"
+	} else if input.cover_mode == "title_author" {
+		cov_author := strings.trim_space(input.cover_author)
+		render_author := cov_author if len(cov_author) > 0 else resolved_series_author
+		gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, series_name, render_author)
+		if gen_err != nil {
+			return {}, gen_err
+		}
+		custom_cover_final = gen_path
+		final_cover_mode = "title_author"
+		final_cover_author = cov_author
+	} else if input.cover_mode == "volume" {
+		final_cover_mode = "volume"
 	}
 
 	if beg_err := sqlite3.exec(db, "BEGIN IMMEDIATE;"); beg_err != nil {
@@ -1179,11 +1276,13 @@ publish_upload_session :: proc(
 	priv_val := i64(1) if input.is_private else i64(0)
 	if ins_err := sqlite3.exec(
 		db,
-		"INSERT INTO series (name, dir_name, is_private, custom_cover_path) VALUES (?1, ?2, ?3, ?4);",
+		"INSERT INTO series (name, dir_name, is_private, custom_cover_path, cover_mode, cover_author) VALUES (?1, ?2, ?3, ?4, ?5, ?6);",
 		series_name,
 		dir_name,
 		priv_val,
 		custom_cover_final,
+		final_cover_mode,
+		final_cover_author,
 	); ins_err != nil {
 		return {}, Scan_Error(ins_err)
 	}
@@ -1378,6 +1477,12 @@ save_series_edits :: proc(
 			return {found = true}, dn_err
 		}
 		dir_name = dn
+		refreshed, r_found, r_err := get_series(db, series_id, context.temp_allocator)
+		if r_err == nil && r_found {
+			for rv in refreshed.volumes {
+				existing_map[rv.id] = rv
+			}
+		}
 	}
 
 	sess_dir := ""
@@ -1395,6 +1500,12 @@ save_series_edits :: proc(
 		sort_order: i64,
 	}
 
+	Existing_Cover_Change :: struct {
+		vol_id:    i64,
+		new_cover: string,
+		old_cover: string,
+	}
+
 	moved_new := make([dynamic]Moved_New, context.allocator)
 	defer {
 		for mn in moved_new {
@@ -1403,6 +1514,14 @@ save_series_edits :: proc(
 			delete(mn.cover_path)
 		}
 		delete(moved_new)
+	}
+
+	existing_cover_changes := make([dynamic]Existing_Cover_Change, context.allocator)
+	defer {
+		for ec in existing_cover_changes {
+			delete(ec.new_cover)
+		}
+		delete(existing_cover_changes)
 	}
 
 	new_custom_cover := ""
@@ -1418,8 +1537,58 @@ save_series_edits :: proc(
 				_ = os.remove(mn.cover_path)
 			}
 		}
+		for ec in existing_cover_changes {
+			if len(ec.new_cover) > 0 {
+				_ = os.remove(ec.new_cover)
+			}
+		}
 		if len(new_custom_cover) > 0 {
 			_ = os.remove(new_custom_cover)
+		}
+	}
+
+	for item in input.volumes {
+		if item.kind != "existing" {
+			continue
+		}
+		ev := existing_map[item.id]
+		vol_title := strings.trim_space(item.display_name)
+		if len(vol_title) == 0 {
+			vol_title = ev.name
+		}
+		new_cov := ""
+		if item.cover_mode == "epub_image" && len(item.cover_image_path) > 0 {
+			extracted, found_img, ex_err := extract_epub_image_to_covers_dir(ev.epub_path, item.cover_image_path, covers_dir)
+			if ex_err != nil {
+				return {found = true}, ex_err
+			}
+			if !found_img {
+				return {found = true, error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
+			}
+			new_cov = extracted
+		} else if item.cover_mode == "custom" && sess_loaded && len(item.cover_file) > 0 {
+			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir)
+			if cov_err != nil {
+				return {found = true}, cov_err
+			}
+			new_cov = cc
+		} else if item.cover_mode == "title_author" {
+			vol_author := strings.trim_space(item.cover_author)
+			if len(vol_author) == 0 {
+				vol_author = ev.author
+			}
+			gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author)
+			if gen_err != nil {
+				return {found = true}, gen_err
+			}
+			new_cov = gen_path
+		}
+		if len(new_cov) > 0 {
+			append(&existing_cover_changes, Existing_Cover_Change{
+				vol_id    = ev.id,
+				new_cover = new_cov,
+				old_cover = ev.cover_path,
+			})
 		}
 	}
 
@@ -1437,15 +1606,52 @@ save_series_edits :: proc(
 				delete(dst_epub)
 				return {found = true}, mv_err
 			}
-			dst_cover, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir)
-			if cov_err != nil {
-				_ = os.remove(dst_epub)
-				delete(dst_epub)
-				return {found = true}, cov_err
-			}
 			vol_title := strings.trim_space(item.display_name)
 			if len(vol_title) == 0 {
 				vol_title = sv.display_name
+			}
+			dst_cover := ""
+			if item.cover_mode == "epub_image" && len(item.cover_image_path) > 0 {
+				extracted, found_img, ex_err := extract_epub_image_to_covers_dir(dst_epub, item.cover_image_path, covers_dir)
+				if ex_err != nil {
+					_ = os.remove(dst_epub)
+					delete(dst_epub)
+					return {found = true}, ex_err
+				}
+				if !found_img {
+					_ = os.remove(dst_epub)
+					delete(dst_epub)
+					return {found = true, error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
+				}
+				dst_cover = extracted
+			} else if item.cover_mode == "custom" && len(item.cover_file) > 0 {
+				cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir)
+				if cov_err != nil {
+					_ = os.remove(dst_epub)
+					delete(dst_epub)
+					return {found = true}, cov_err
+				}
+				dst_cover = cc
+			} else if item.cover_mode == "title_author" {
+				vol_author := strings.trim_space(item.cover_author)
+				if len(vol_author) == 0 {
+					vol_author = sv.author
+				}
+				gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author)
+				if gen_err != nil {
+					_ = os.remove(dst_epub)
+					delete(dst_epub)
+					return {found = true}, gen_err
+				}
+				dst_cover = gen_path
+			} else {
+				cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir)
+				if cov_err != nil {
+					_ = os.remove(dst_epub)
+					delete(dst_epub)
+					return {found = true}, cov_err
+				}
+				dst_cover = cc
 			}
 			append(&moved_new, Moved_New{
 				staged_id  = sv.id,
@@ -1458,12 +1664,79 @@ save_series_edits :: proc(
 		}
 	}
 
+	resolved_series_author := ""
+	for i := len(input.volumes) - 1; i >= 0; i -= 1 {
+		item := input.volumes[i]
+		cand := ""
+		if item.kind == "existing" {
+			cand = existing_map[item.id].author
+		} else if sess_loaded {
+			cand = staged_map[item.staged_id].author
+		}
+		if len(strings.trim_space(cand)) > 0 {
+			resolved_series_author = cand
+			break
+		}
+	}
+
 	if input.cover_mode == "custom" && sess_loaded && len(sess.custom_cover_file) > 0 {
 		cc, cc_err := move_staged_cover_to_covers_dir(sess_dir, sess.custom_cover_file, covers_dir)
 		if cc_err != nil {
 			return {found = true}, cc_err
 		}
 		new_custom_cover = cc
+	} else if input.cover_mode == "epub_image" && len(input.cover_image_path) > 0 {
+		target_epub := ""
+		if strings.has_prefix(input.cover_ref, "vol:") {
+			if vid, ok := strconv.parse_i64_of_base(input.cover_ref[4:], 10); ok && kept_existing[vid] {
+				target_epub = existing_map[vid].epub_path
+			}
+		} else if strings.has_prefix(input.cover_ref, "staged:") {
+			sid := input.cover_ref[7:]
+			for mn in moved_new {
+				if mn.staged_id == sid {
+					target_epub = mn.epub_path
+					break
+				}
+			}
+		}
+		if len(target_epub) == 0 {
+			for i := len(input.volumes) - 1; i >= 0; i -= 1 {
+				item := input.volumes[i]
+				if item.kind == "existing" {
+					target_epub = existing_map[item.id].epub_path
+					break
+				}
+				for mn in moved_new {
+					if mn.staged_id == item.staged_id {
+						target_epub = mn.epub_path
+						break
+					}
+				}
+				if len(target_epub) > 0 {
+					break
+				}
+			}
+		}
+		if len(target_epub) == 0 {
+			return {found = true, error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
+		}
+		extracted, found_img, ex_err := extract_epub_image_to_covers_dir(target_epub, input.cover_image_path, covers_dir)
+		if ex_err != nil {
+			return {found = true}, ex_err
+		}
+		if !found_img {
+			return {found = true, error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
+		}
+		new_custom_cover = extracted
+	} else if input.cover_mode == "title_author" {
+		cov_author := strings.trim_space(input.cover_author)
+		render_author := cov_author if len(cov_author) > 0 else resolved_series_author
+		gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, series_name, render_author)
+		if gen_err != nil {
+			return {found = true}, gen_err
+		}
+		new_custom_cover = gen_path
 	}
 
 	if beg_err := sqlite3.exec(db, "BEGIN IMMEDIATE;"); beg_err != nil {
@@ -1490,6 +1763,11 @@ save_series_edits :: proc(
 		}
 	}
 
+	existing_cover_map := make(map[i64]Existing_Cover_Change, context.temp_allocator)
+	for ec in existing_cover_changes {
+		existing_cover_map[ec.vol_id] = ec
+	}
+
 	staged_id_to_db_id := make(map[string]i64, context.temp_allocator)
 	new_idx := 0
 	for item, idx in input.volumes {
@@ -1499,15 +1777,32 @@ save_series_edits :: proc(
 			if len(vol_title) == 0 {
 				vol_title = existing_map[item.id].name
 			}
-			if u_err := sqlite3.exec(
-				db,
-				"UPDATE volumes SET name = ?1, sort_order = ?2 WHERE id = ?3 AND series_id = ?4;",
-				vol_title,
-				order_val,
-				item.id,
-				series_id,
-			); u_err != nil {
-				return {found = true}, Scan_Error(u_err)
+			if ec, has_ec := existing_cover_map[item.id]; has_ec {
+				if u_err := sqlite3.exec(
+					db,
+					"UPDATE volumes SET name = ?1, sort_order = ?2, cover_path = ?3 WHERE id = ?4 AND series_id = ?5;",
+					vol_title,
+					order_val,
+					ec.new_cover,
+					item.id,
+					series_id,
+				); u_err != nil {
+					return {found = true}, Scan_Error(u_err)
+				}
+				if len(ec.old_cover) > 0 && ec.old_cover != ec.new_cover {
+					append(&removed_covers, ec.old_cover)
+				}
+			} else {
+				if u_err := sqlite3.exec(
+					db,
+					"UPDATE volumes SET name = ?1, sort_order = ?2 WHERE id = ?3 AND series_id = ?4;",
+					vol_title,
+					order_val,
+					item.id,
+					series_id,
+				); u_err != nil {
+					return {found = true}, Scan_Error(u_err)
+				}
 			}
 		} else {
 			mn := moved_new[new_idx]
@@ -1534,22 +1829,38 @@ save_series_edits :: proc(
 
 	cover_volume_id := i64(0)
 	final_custom_cover := ""
+	final_cover_mode := "latest"
+	final_cover_author := ""
 	old_custom_cover := s.custom_cover_path
 
 	if input.cover_mode == "custom" {
+		final_cover_mode = "custom"
 		if len(new_custom_cover) > 0 {
 			final_custom_cover = new_custom_cover
 		} else {
 			final_custom_cover = s.custom_cover_path
 		}
+	} else if input.cover_mode == "epub_image" {
+		final_cover_mode = "epub_image"
+		if len(new_custom_cover) > 0 {
+			final_custom_cover = new_custom_cover
+		} else {
+			final_custom_cover = s.custom_cover_path
+		}
+	} else if input.cover_mode == "title_author" {
+		final_cover_mode = "title_author"
+		final_cover_author = strings.trim_space(input.cover_author)
+		final_custom_cover = new_custom_cover
 	} else if input.cover_mode == "volume" {
 		if strings.has_prefix(input.cover_ref, "vol:") {
 			if vid, ok := strconv.parse_i64_of_base(input.cover_ref[4:], 10); ok && kept_existing[vid] {
 				cover_volume_id = vid
+				final_cover_mode = "volume"
 			}
 		} else if strings.has_prefix(input.cover_ref, "staged:") {
 			if vid, ok := staged_id_to_db_id[input.cover_ref[7:]]; ok {
 				cover_volume_id = vid
+				final_cover_mode = "volume"
 			}
 		}
 	}
@@ -1557,11 +1868,13 @@ save_series_edits :: proc(
 	priv_val := i64(1) if input.is_private else i64(0)
 	if u_err := sqlite3.exec(
 		db,
-		"UPDATE series SET name = ?1, is_private = ?2, cover_volume_id = ?3, custom_cover_path = ?4 WHERE id = ?5;",
+		"UPDATE series SET name = ?1, is_private = ?2, cover_volume_id = ?3, custom_cover_path = ?4, cover_mode = ?5, cover_author = ?6 WHERE id = ?7;",
 		series_name,
 		priv_val,
 		cover_volume_id,
 		final_custom_cover,
+		final_cover_mode,
+		final_cover_author,
 		series_id,
 	); u_err != nil {
 		return {found = true}, Scan_Error(u_err)

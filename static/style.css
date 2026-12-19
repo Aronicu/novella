@@ -2483,3 +2483,210 @@ body.reader-toc-drawer-open #reader-toc {
 		justify-content: space-between;
 	}
 }
+
+.editor-cover-notice {
+	font-size: 0.78rem;
+	font-weight: 600;
+	color: var(--ctp-peach);
+}
+
+.editor-cover-author-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	margin-top: 0.25rem;
+}
+
+.editor-cover-author-wrap label {
+	font-size: 0.76rem;
+	font-weight: 600;
+	color: var(--ctp-subtext0);
+}
+
+.editor-cover-author-wrap input {
+	width: 100%;
+	padding: 0.35rem 0.55rem;
+	border-radius: 6px;
+	border: 1px solid var(--ctp-surface1);
+	background-color: var(--ctp-base);
+	color: var(--ctp-text);
+	font-family: var(--font-sans);
+	font-size: 0.82rem;
+}
+
+.editor-cover-author-wrap input:focus {
+	outline: none;
+	border-color: var(--ctp-lavender);
+}
+
+.editor-volume-thumb-clickable {
+	cursor: pointer;
+	transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.editor-volume-thumb-clickable:hover {
+	border-color: var(--ctp-mauve);
+	transform: scale(1.04);
+}
+
+.volume-nocover-badge {
+	display: inline-block;
+	padding: 0.12rem 0.5rem;
+	border-radius: 999px;
+	font-size: 0.72rem;
+	font-weight: 700;
+	background-color: rgba(250, 179, 135, 0.14);
+	border: 1px solid var(--ctp-peach);
+	color: var(--ctp-peach);
+	flex-shrink: 0;
+}
+
+.btn-cover-missing {
+	border-color: var(--ctp-peach);
+	color: var(--ctp-peach);
+}
+
+.btn-cover-missing:hover {
+	border-color: var(--ctp-peach);
+	background-color: rgba(250, 179, 135, 0.14);
+	color: var(--ctp-peach);
+}
+
+.cover-picker-backdrop {
+	position: fixed;
+	inset: 0;
+	z-index: 1000;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 1rem;
+	background-color: rgba(17, 17, 27, 0.76);
+}
+
+.cover-picker-backdrop[hidden] {
+	display: none;
+}
+
+.cover-picker-dialog {
+	width: 100%;
+	max-width: 720px;
+	max-height: 85vh;
+	display: flex;
+	flex-direction: column;
+	background-color: var(--ctp-mantle);
+	border: 1px solid var(--ctp-surface1);
+	border-radius: 12px;
+	padding: 1.25rem;
+	box-shadow: 0 20px 50px rgba(17, 17, 27, 0.65);
+}
+
+.cover-picker-head {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.75rem;
+	margin-bottom: 0.85rem;
+}
+
+.cover-picker-head h2 {
+	margin: 0;
+	font-size: 1.15rem;
+	color: var(--ctp-lavender);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.cover-picker-toolbar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.65rem;
+	flex-wrap: wrap;
+	margin-bottom: 0.85rem;
+}
+
+.cover-picker-toolbar:empty {
+	display: none;
+}
+
+.cover-picker-select {
+	flex: 1;
+	min-width: 180px;
+	padding: 0.45rem 0.65rem;
+	border-radius: 6px;
+	border: 1px solid var(--ctp-surface1);
+	background-color: var(--ctp-base);
+	color: var(--ctp-text);
+	font-family: var(--font-sans);
+	font-size: 0.88rem;
+}
+
+.cover-picker-select:focus {
+	outline: none;
+	border-color: var(--ctp-lavender);
+}
+
+.cover-picker-extra-actions {
+	display: flex;
+	align-items: center;
+	gap: 0.45rem;
+	flex-wrap: wrap;
+}
+
+.cover-picker-status {
+	padding: 1.5rem 0.5rem;
+	text-align: center;
+	font-size: 0.9rem;
+	color: var(--ctp-subtext0);
+}
+
+.cover-picker-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(125px, 1fr));
+	gap: 0.75rem;
+	overflow-y: auto;
+	padding-right: 0.2rem;
+}
+
+.cover-picker-item {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 0.4rem;
+	padding: 0.45rem;
+	border-radius: 8px;
+	border: 1px solid var(--ctp-surface0);
+	background-color: var(--ctp-base);
+	color: var(--ctp-subtext1);
+	cursor: pointer;
+	text-align: center;
+	transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease;
+}
+
+.cover-picker-item:hover {
+	border-color: var(--ctp-lavender);
+	background-color: var(--ctp-surface0);
+	transform: translateY(-2px);
+}
+
+.cover-picker-item.selected {
+	border-color: var(--ctp-mauve);
+	background-color: rgba(203, 166, 247, 0.14);
+}
+
+.cover-picker-item img {
+	width: 100%;
+	aspect-ratio: 2 / 3;
+	object-fit: contain;
+	border-radius: 4px;
+	background-color: var(--ctp-crust);
+}
+
+.cover-picker-name {
+	width: 100%;
+	font-size: 0.74rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}

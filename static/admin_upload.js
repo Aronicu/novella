@@ -328,6 +328,11 @@
 			isPrivate: !!initData.is_private,
 			coverMode: initData.cover_mode || "latest",
 			coverRef: initData.cover_ref || "",
+			coverImagePath: "",
+			epubCoverUrl: "",
+			epubCoverName: "",
+			coverAuthor: initData.cover_author || "",
+			defaultAuthor: initData.default_author || "",
 			customCoverUrl: initData.custom_cover_url || "",
 			fallbackCover: initData.fallback_cover || "/static/cover-fallback.png",
 			volumes: []
@@ -343,7 +348,12 @@
 					filename: v.filename || "",
 					displayName: v.display_name || "",
 					author: v.author || "",
-					coverUrl: v.cover_url || state.fallbackCover
+					coverUrl: v.cover_url || state.fallbackCover,
+					hasCover: !!v.has_cover,
+					coverMode: "",
+					coverImagePath: "",
+					coverFile: "",
+					coverAuthor: ""
 				});
 			} else {
 				state.volumes.push({
@@ -353,7 +363,12 @@
 					filename: v.filename || "",
 					displayName: v.display_name || "",
 					author: v.author || "",
-					coverUrl: v.cover_url || state.fallbackCover
+					coverUrl: v.cover_url || state.fallbackCover,
+					hasCover: !!v.has_cover,
+					coverMode: "",
+					coverImagePath: "",
+					coverFile: "",
+					coverAuthor: ""
 				});
 			}
 		}
@@ -364,9 +379,15 @@
 		var visPrivateBtn = document.getElementById("vis-private");
 		var coverPreview = document.getElementById("editor-cover-preview");
 		var coverLabel = document.getElementById("editor-cover-label");
+		var coverNotice = document.getElementById("editor-cover-notice");
 		var btnCoverLatest = document.getElementById("btn-cover-latest");
+		var btnCoverEpub = document.getElementById("btn-cover-epub");
 		var btnCoverUpload = document.getElementById("btn-cover-upload");
+		var btnCoverTitle = document.getElementById("btn-cover-title");
 		var coverInput = document.getElementById("editor-cover-input");
+		var volumeCoverInput = document.getElementById("editor-volume-cover-input");
+		var coverAuthorWrap = document.getElementById("editor-cover-author-wrap");
+		var coverAuthorInput = document.getElementById("editor-cover-author");
 		var dropzone = document.getElementById("editor-dropzone");
 		var fileInput = document.getElementById("editor-file-input");
 		var statusEl = document.getElementById("editor-upload-status");
@@ -377,8 +398,27 @@
 		var btnNaturalSort = document.getElementById("btn-natural-sort");
 		var btnReverseOrder = document.getElementById("btn-reverse-order");
 
+		var pickerModal = document.getElementById("cover-picker-modal");
+		var pickerTitle = document.getElementById("cover-picker-title");
+		var btnClosePicker = document.getElementById("btn-close-cover-picker");
+		var pickerVolumeSelect = document.getElementById("cover-picker-volume");
+		var pickerExtraActions = document.getElementById("cover-picker-extra-actions");
+		var btnPickerUpload = document.getElementById("btn-picker-upload");
+		var btnPickerTitle = document.getElementById("btn-picker-title");
+		var pickerStatus = document.getElementById("cover-picker-status");
+		var pickerGrid = document.getElementById("cover-picker-grid");
+
 		var dragIndex = -1;
 		var uploading = false;
+		var previewTimer = null;
+		var volPreviewTimers = {};
+		var epubImagesCache = {};
+		var pickerTarget = null;
+		var pendingVolumeCoverIndex = -1;
+
+		if (coverAuthorInput) {
+			coverAuthorInput.value = state.coverAuthor;
+		}
 
 		function showError(msg, dupSeriesId) {
 			alertEl.innerHTML = "";
@@ -412,6 +452,44 @@
 			return "staged:" + vol.stagedId;
 		}
 
+		function volumeCacheKey(vol) {
+			if (vol.kind === "existing") {
+				return "existing:" + vol.id;
+			}
+			return "staged:" + state.uploadId + ":" + vol.stagedId;
+		}
+
+		function resolveDefaultAuthor() {
+			for (var i = state.volumes.length - 1; i >= 0; i -= 1) {
+				var a = (state.volumes[i].author || "").trim();
+				if (a) {
+					return a;
+				}
+			}
+			return (state.defaultAuthor || "").trim();
+		}
+
+		function resolveSeriesCoverAuthor() {
+			var custom = (state.coverAuthor || "").trim();
+			if (custom) {
+				return custom;
+			}
+			return resolveDefaultAuthor();
+		}
+
+		function titleAuthorPreviewUrl(title, author) {
+			return "/admin/cover-preview?title=" + encodeURIComponent(title || "Untitled Novel") + "&author=" + encodeURIComponent(author || "");
+		}
+
+		function hasAnyVolumeCover() {
+			for (var i = 0; i < state.volumes.length; i += 1) {
+				if (state.volumes[i].hasCover) {
+					return true;
+				}
+			}
+			return false;
+		}
+
 		function updateVisibilityUI() {
 			if (state.isPrivate) {
 				visPrivateBtn.className = "visibility-btn active private";
@@ -426,12 +504,31 @@
 			}
 		}
 
+		function setCoverButtonActive(btn, active) {
+			if (!btn) {
+				return;
+			}
+			if (active) {
+				btn.classList.add("btn-cover-active");
+			} else {
+				btn.classList.remove("btn-cover-active");
+			}
+		}
+
 		function updateCoverPreview() {
 			var src = state.fallbackCover;
 			var label = "Cover: Latest volume";
 			if (state.coverMode === "custom" && state.customCoverUrl) {
 				src = state.customCoverUrl;
 				label = "Cover: Custom image";
+			} else if (state.coverMode === "epub_image") {
+				src = state.epubCoverUrl || state.customCoverUrl || state.fallbackCover;
+				label = state.epubCoverName ? ("Cover: " + state.epubCoverName) : "Cover: EPUB image";
+			} else if (state.coverMode === "title_author") {
+				var curTitle = titleInput.value.trim() || state.seriesName || "Untitled Novel";
+				var curAuthor = resolveSeriesCoverAuthor();
+				src = titleAuthorPreviewUrl(curTitle, curAuthor);
+				label = "Cover: Title & Author";
 			} else if (state.coverMode === "volume" && state.coverRef) {
 				var found = null;
 				for (var i = 0; i < state.volumes.length; i += 1) {
@@ -450,14 +547,211 @@
 			}
 			if (state.coverMode === "latest") {
 				for (var j = state.volumes.length - 1; j >= 0; j -= 1) {
-					if (state.volumes[j].coverUrl && state.volumes[j].coverUrl !== state.fallbackCover) {
+					if (state.volumes[j].hasCover && state.volumes[j].coverUrl && state.volumes[j].coverUrl !== state.fallbackCover) {
 						src = state.volumes[j].coverUrl;
 						break;
 					}
 				}
 			}
+
 			coverPreview.src = src;
 			coverLabel.textContent = label;
+
+			if (coverNotice) {
+				var missingCover = state.coverMode === "latest" && !hasAnyVolumeCover() && state.volumes.length > 0;
+				coverNotice.hidden = !missingCover;
+			}
+			if (coverAuthorWrap) {
+				coverAuthorWrap.hidden = state.coverMode !== "title_author";
+				if (state.coverMode === "title_author" && coverAuthorInput && !coverAuthorInput.value) {
+					coverAuthorInput.placeholder = resolveDefaultAuthor() || "Author name (optional)";
+				}
+			}
+			if (btnCoverEpub) {
+				btnCoverEpub.disabled = state.volumes.length === 0;
+			}
+
+			setCoverButtonActive(btnCoverLatest, state.coverMode === "latest");
+			setCoverButtonActive(btnCoverEpub, state.coverMode === "epub_image");
+			setCoverButtonActive(btnCoverUpload, state.coverMode === "custom");
+			setCoverButtonActive(btnCoverTitle, state.coverMode === "title_author");
+		}
+
+		function scheduleSeriesPreviewUpdate() {
+			if (state.coverMode !== "title_author") {
+				return;
+			}
+			if (previewTimer) {
+				window.clearTimeout(previewTimer);
+			}
+			previewTimer = window.setTimeout(function () {
+				previewTimer = null;
+				updateCoverPreview();
+			}, 160);
+		}
+
+		function closeCoverPicker() {
+			if (!pickerModal) {
+				return;
+			}
+			pickerModal.hidden = true;
+			pickerTarget = null;
+		}
+
+		function fetchVolumeImages(vol) {
+			var key = volumeCacheKey(vol);
+			if (epubImagesCache[key]) {
+				return Promise.resolve(epubImagesCache[key]);
+			}
+			var url = "";
+			if (vol.kind === "existing") {
+				url = "/admin/volumes/" + encodeURIComponent(String(vol.id)) + "/images";
+			} else {
+				url = "/admin/uploads/" + encodeURIComponent(state.uploadId) + "/volumes/" + encodeURIComponent(vol.stagedId) + "/images";
+			}
+			return fetch(url).then(function (res) {
+				return res.json().catch(function () {
+					return { ok: false, error: "Failed to load EPUB images." };
+				});
+			}).then(function (data) {
+				if (!data.ok) {
+					throw new Error(data.error || "Failed to load EPUB images.");
+				}
+				var imgs = data.images || [];
+				epubImagesCache[key] = imgs;
+				return imgs;
+			});
+		}
+
+		function renderPickerImagesForVolume(volIdx) {
+			if (!pickerGrid || !pickerStatus) {
+				return;
+			}
+			var vol = state.volumes[volIdx];
+			if (!vol) {
+				pickerGrid.innerHTML = "";
+				pickerStatus.textContent = "No volumes available.";
+				pickerStatus.hidden = false;
+				return;
+			}
+			pickerGrid.innerHTML = "";
+			pickerStatus.textContent = "Loading images from EPUB...";
+			pickerStatus.hidden = false;
+
+			var activeTarget = pickerTarget;
+			fetchVolumeImages(vol).then(function (images) {
+				if (pickerModal.hidden || pickerTarget !== activeTarget) {
+					return;
+				}
+				if (images.length === 0) {
+					pickerStatus.textContent = "No images found in this EPUB.";
+					pickerStatus.hidden = false;
+					return;
+				}
+				pickerStatus.hidden = true;
+				pickerGrid.innerHTML = "";
+
+				var currentSelectedPath = "";
+				if (activeTarget.kind === "series" && state.coverMode === "epub_image" && state.coverRef === volumeCoverRef(vol)) {
+					currentSelectedPath = state.coverImagePath;
+				} else if (activeTarget.kind === "volume" && vol.coverMode === "epub_image") {
+					currentSelectedPath = vol.coverImagePath;
+				}
+
+				for (var i = 0; i < images.length; i += 1) {
+					(function (img) {
+						var btn = document.createElement("button");
+						btn.type = "button";
+						btn.className = "cover-picker-item" + (currentSelectedPath === img.path ? " selected" : "");
+
+						var thumb = document.createElement("img");
+						thumb.src = img.url;
+						thumb.alt = img.name;
+						thumb.loading = "lazy";
+						btn.appendChild(thumb);
+
+						var caption = document.createElement("span");
+						caption.className = "cover-picker-name";
+						caption.textContent = img.name;
+						caption.title = img.path;
+						btn.appendChild(caption);
+
+						btn.addEventListener("click", function () {
+							if (activeTarget.kind === "series") {
+								state.coverMode = "epub_image";
+								state.coverRef = volumeCoverRef(vol);
+								state.coverImagePath = img.path;
+								state.epubCoverUrl = img.url;
+								state.epubCoverName = img.name;
+							} else {
+								vol.coverMode = "epub_image";
+								vol.coverImagePath = img.path;
+								vol.coverFile = "";
+								vol.coverUrl = img.url;
+								vol.hasCover = true;
+							}
+							closeCoverPicker();
+							renderVolumes();
+						});
+
+						pickerGrid.appendChild(btn);
+					})(images[i]);
+				}
+			}).catch(function (err) {
+				if (pickerModal.hidden || pickerTarget !== activeTarget) {
+					return;
+				}
+				pickerStatus.textContent = err.message || "Failed to load EPUB images.";
+				pickerStatus.hidden = false;
+			});
+		}
+
+		function openCoverPicker(target) {
+			if (!pickerModal || state.volumes.length === 0) {
+				return;
+			}
+			pickerTarget = target;
+			pickerModal.hidden = false;
+
+			if (target.kind === "series") {
+				pickerTitle.textContent = "Choose Cover from EPUB";
+				if (pickerExtraActions) {
+					pickerExtraActions.hidden = true;
+				}
+				var selectedIdx = state.volumes.length - 1;
+				if (state.coverRef) {
+					for (var i = 0; i < state.volumes.length; i += 1) {
+						if (volumeCoverRef(state.volumes[i]) === state.coverRef) {
+							selectedIdx = i;
+							break;
+						}
+					}
+				}
+				if (pickerVolumeSelect) {
+					pickerVolumeSelect.innerHTML = "";
+					for (var j = 0; j < state.volumes.length; j += 1) {
+						var opt = document.createElement("option");
+						opt.value = String(j);
+						opt.textContent = state.volumes[j].displayName || state.volumes[j].filename;
+						if (j === selectedIdx) {
+							opt.selected = true;
+						}
+						pickerVolumeSelect.appendChild(opt);
+					}
+					pickerVolumeSelect.hidden = state.volumes.length <= 1;
+				}
+				renderPickerImagesForVolume(selectedIdx);
+			} else {
+				var vol = state.volumes[target.index];
+				pickerTitle.textContent = "Volume Cover: " + (vol.displayName || vol.filename);
+				if (pickerVolumeSelect) {
+					pickerVolumeSelect.hidden = true;
+				}
+				if (pickerExtraActions) {
+					pickerExtraActions.hidden = false;
+				}
+				renderPickerImagesForVolume(target.index);
+			}
 		}
 
 		function moveVolume(fromIdx, toIdx) {
@@ -474,9 +768,13 @@
 			if (!vol) {
 				return;
 			}
-			if (state.coverMode === "volume" && state.coverRef === volumeCoverRef(vol)) {
+			var removedRef = volumeCoverRef(vol);
+			if ((state.coverMode === "volume" || state.coverMode === "epub_image") && state.coverRef === removedRef) {
 				state.coverMode = "latest";
 				state.coverRef = "";
+				state.coverImagePath = "";
+				state.epubCoverUrl = "";
+				state.epubCoverName = "";
 			}
 			state.volumes.splice(idx, 1);
 			if (!isEditMode && state.uploadId && vol.stagedId) {
@@ -538,9 +836,13 @@
 					row.appendChild(handle);
 
 					var thumb = document.createElement("img");
-					thumb.className = "editor-volume-thumb";
+					thumb.className = "editor-volume-thumb editor-volume-thumb-clickable";
 					thumb.src = vol.coverUrl || state.fallbackCover;
 					thumb.alt = vol.displayName || vol.filename;
+					thumb.title = "Click to choose volume cover";
+					thumb.addEventListener("click", function () {
+						openCoverPicker({ kind: "volume", index: idx });
+					});
 					row.appendChild(thumb);
 
 					var info = document.createElement("div");
@@ -556,7 +858,19 @@
 					nameInput.placeholder = "Volume title";
 					nameInput.addEventListener("input", function () {
 						vol.displayName = nameInput.value;
-						if (state.coverMode === "volume" && state.coverRef === volumeCoverRef(vol)) {
+						if (vol.coverMode === "title_author") {
+							var vKey = volumeCoverRef(vol);
+							if (volPreviewTimers[vKey]) {
+								window.clearTimeout(volPreviewTimers[vKey]);
+							}
+							volPreviewTimers[vKey] = window.setTimeout(function () {
+								delete volPreviewTimers[vKey];
+								var tUrl = titleAuthorPreviewUrl(vol.displayName.trim() || vol.filename, vol.coverAuthor || vol.author || resolveDefaultAuthor());
+								vol.coverUrl = tUrl;
+								thumb.src = tUrl;
+								updateCoverPreview();
+							}, 180);
+						} else if (state.coverMode === "volume" && state.coverRef === volumeCoverRef(vol)) {
 							updateCoverPreview();
 						}
 					});
@@ -567,6 +881,12 @@
 						badge.className = "volume-new-badge";
 						badge.textContent = "New";
 						nameRow.appendChild(badge);
+					}
+					if (!vol.hasCover) {
+						var noCovBadge = document.createElement("span");
+						noCovBadge.className = "volume-nocover-badge";
+						noCovBadge.textContent = "No cover";
+						nameRow.appendChild(noCovBadge);
 					}
 					info.appendChild(nameRow);
 
@@ -579,15 +899,27 @@
 					var actions = document.createElement("div");
 					actions.className = "editor-volume-actions";
 
+					var pickBtn = document.createElement("button");
+					pickBtn.type = "button";
+					pickBtn.className = "btn btn-sm" + (vol.hasCover ? "" : " btn-cover-missing");
+					pickBtn.textContent = vol.hasCover ? "Edit Cover" : "Set Cover";
+					pickBtn.title = "Choose cover from EPUB images, upload custom cover, or use Title & Author";
+					pickBtn.addEventListener("click", function () {
+						openCoverPicker({ kind: "volume", index: idx });
+					});
+					actions.appendChild(pickBtn);
+
 					var ref = volumeCoverRef(vol);
 					var isSelectedCover = state.coverMode === "volume" && state.coverRef === ref;
 					var covBtn = document.createElement("button");
 					covBtn.type = "button";
 					covBtn.className = "btn btn-sm" + (isSelectedCover ? " btn-cover-active" : "");
-					covBtn.textContent = isSelectedCover ? "Cover ✓" : "Cover";
+					covBtn.textContent = isSelectedCover ? "Series ✓" : "Series";
+					covBtn.title = "Use this volume's cover for the novel";
 					covBtn.addEventListener("click", function () {
 						state.coverMode = "volume";
 						state.coverRef = ref;
+						state.coverImagePath = "";
 						renderVolumes();
 					});
 					actions.appendChild(covBtn);
@@ -684,7 +1016,12 @@
 								filename: nv.filename,
 								displayName: nv.display_name,
 								author: nv.author || "",
-								coverUrl: nv.cover_url || state.fallbackCover
+								coverUrl: nv.cover_url || state.fallbackCover,
+								hasCover: !!nv.has_cover,
+								coverMode: "",
+								coverImagePath: "",
+								coverFile: "",
+								coverAuthor: ""
 							});
 						}
 					}
@@ -701,6 +1038,17 @@
 			});
 		}
 
+		titleInput.addEventListener("input", function () {
+			state.seriesName = titleInput.value;
+			scheduleSeriesPreviewUpdate();
+		});
+		if (coverAuthorInput) {
+			coverAuthorInput.addEventListener("input", function () {
+				state.coverAuthor = coverAuthorInput.value;
+				scheduleSeriesPreviewUpdate();
+			});
+		}
+
 		visPublicBtn.addEventListener("click", function () {
 			state.isPrivate = false;
 			updateVisibilityUI();
@@ -712,8 +1060,26 @@
 		btnCoverLatest.addEventListener("click", function () {
 			state.coverMode = "latest";
 			state.coverRef = "";
+			state.coverImagePath = "";
 			renderVolumes();
 		});
+		if (btnCoverEpub) {
+			btnCoverEpub.addEventListener("click", function () {
+				openCoverPicker({ kind: "series" });
+			});
+		}
+		if (btnCoverTitle) {
+			btnCoverTitle.addEventListener("click", function () {
+				state.coverMode = "title_author";
+				state.coverRef = "";
+				state.coverImagePath = "";
+				if (coverAuthorInput && !coverAuthorInput.value) {
+					coverAuthorInput.value = resolveDefaultAuthor();
+					state.coverAuthor = coverAuthorInput.value;
+				}
+				renderVolumes();
+			});
+		}
 		btnCoverUpload.addEventListener("click", function () {
 			coverInput.value = "";
 			coverInput.click();
@@ -730,12 +1096,96 @@
 			}).then(function (resp) {
 				state.coverMode = "custom";
 				state.coverRef = "";
+				state.coverImagePath = "";
 				state.customCoverUrl = resp.cover_url;
 				renderVolumes();
 			}).catch(function (err) {
 				showError(err.message || "Failed to upload cover image.");
 			});
 		});
+
+		if (volumeCoverInput) {
+			volumeCoverInput.addEventListener("change", function () {
+				if (!volumeCoverInput.files || volumeCoverInput.files.length === 0 || pendingVolumeCoverIndex < 0) {
+					return;
+				}
+				var targetIdx = pendingVolumeCoverIndex;
+				pendingVolumeCoverIndex = -1;
+				var vol = state.volumes[targetIdx];
+				if (!vol) {
+					return;
+				}
+				var imgFile = volumeCoverInput.files[0];
+				clearError();
+				ensureStagingSession().then(function (uid) {
+					var url = "/admin/uploads/" + encodeURIComponent(uid) + "/cover?target=volume&name=" + encodeURIComponent(imgFile.name);
+					return xhrUploadFile(url, imgFile, null);
+				}).then(function (resp) {
+					vol.coverMode = "custom";
+					vol.coverImagePath = "";
+					vol.coverFile = resp.cover_file;
+					vol.coverUrl = resp.cover_url;
+					vol.hasCover = true;
+					closeCoverPicker();
+					renderVolumes();
+				}).catch(function (err) {
+					showError(err.message || "Failed to upload volume cover image.");
+				});
+			});
+		}
+
+		if (btnClosePicker) {
+			btnClosePicker.addEventListener("click", closeCoverPicker);
+		}
+		if (pickerModal) {
+			pickerModal.addEventListener("click", function (ev) {
+				if (ev.target === pickerModal) {
+					closeCoverPicker();
+				}
+			});
+			document.addEventListener("keydown", function (ev) {
+				if (ev.key === "Escape" && !pickerModal.hidden) {
+					closeCoverPicker();
+				}
+			});
+		}
+		if (pickerVolumeSelect) {
+			pickerVolumeSelect.addEventListener("change", function () {
+				var idx = parseInt(pickerVolumeSelect.value, 10);
+				if (!isNaN(idx)) {
+					renderPickerImagesForVolume(idx);
+				}
+			});
+		}
+		if (btnPickerUpload) {
+			btnPickerUpload.addEventListener("click", function () {
+				if (!pickerTarget || pickerTarget.kind !== "volume") {
+					return;
+				}
+				pendingVolumeCoverIndex = pickerTarget.index;
+				volumeCoverInput.value = "";
+				volumeCoverInput.click();
+			});
+		}
+		if (btnPickerTitle) {
+			btnPickerTitle.addEventListener("click", function () {
+				if (!pickerTarget || pickerTarget.kind !== "volume") {
+					return;
+				}
+				var vol = state.volumes[pickerTarget.index];
+				if (!vol) {
+					return;
+				}
+				vol.coverMode = "title_author";
+				vol.coverImagePath = "";
+				vol.coverFile = "";
+				vol.coverAuthor = vol.author || resolveDefaultAuthor();
+				vol.coverUrl = titleAuthorPreviewUrl(vol.displayName.trim() || vol.filename, vol.coverAuthor);
+				vol.hasCover = true;
+				closeCoverPicker();
+				renderVolumes();
+			});
+		}
 
 		btnNaturalSort.addEventListener("click", function () {
 			state.volumes.sort(function (a, b) {
@@ -774,9 +1224,14 @@
 				btnPublish.textContent = "Publishing...";
 				var volsPayload = [];
 				for (var i = 0; i < state.volumes.length; i += 1) {
+					var v = state.volumes[i];
 					volsPayload.push({
-						id: state.volumes[i].stagedId,
-						display_name: state.volumes[i].displayName.trim() || state.volumes[i].filename
+						id: v.stagedId,
+						display_name: v.displayName.trim() || v.filename,
+						cover_mode: v.coverMode || "",
+						cover_image_path: v.coverImagePath || "",
+						cover_file: v.coverFile || "",
+						cover_author: v.coverAuthor || ""
 					});
 				}
 				postJson("/admin/uploads/" + encodeURIComponent(state.uploadId) + "/publish", {
@@ -784,6 +1239,8 @@
 					is_private: state.isPrivate,
 					cover_mode: state.coverMode,
 					cover_ref: state.coverRef,
+					cover_image_path: state.coverImagePath || "",
+					cover_author: state.coverAuthor || "",
 					volumes: volsPayload
 				}).then(function (resp) {
 					if (!resp.ok) {
@@ -837,7 +1294,11 @@
 						kind: v.kind,
 						id: v.id || 0,
 						staged_id: v.stagedId || "",
-						display_name: v.displayName.trim() || v.filename
+						display_name: v.displayName.trim() || v.filename,
+						cover_mode: v.coverMode || "",
+						cover_image_path: v.coverImagePath || "",
+						cover_file: v.coverFile || "",
+						cover_author: v.coverAuthor || ""
 					});
 				}
 				postJson("/admin/series/" + state.seriesId + "/edit", {
@@ -845,6 +1306,8 @@
 					is_private: state.isPrivate,
 					cover_mode: state.coverMode,
 					cover_ref: state.coverRef,
+					cover_image_path: state.coverImagePath || "",
+					cover_author: state.coverAuthor || "",
 					upload_id: state.uploadId || "",
 					volumes: volsPayload
 				}).then(function (resp) {

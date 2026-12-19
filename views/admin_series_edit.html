@@ -32,10 +32,18 @@
 					<img id="editor-cover-preview" class="editor-cover-preview" src="/static/cover-fallback.png" alt="Series cover">
 					<div class="editor-cover-controls">
 						<span id="editor-cover-label" class="editor-cover-label">Cover: Latest volume</span>
+						<span id="editor-cover-notice" class="editor-cover-notice" hidden>No cover found in metadata</span>
 						<div class="editor-cover-actions">
 							<button type="button" id="btn-cover-latest" class="btn btn-sm">Use Latest</button>
-							<button type="button" id="btn-cover-upload" class="btn btn-sm">Upload Cover</button>
+							<button type="button" id="btn-cover-epub" class="btn btn-sm">From EPUB</button>
+							<button type="button" id="btn-cover-upload" class="btn btn-sm">Upload</button>
+							<button type="button" id="btn-cover-title" class="btn btn-sm">Title &amp; Author</button>
 							<input id="editor-cover-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+							<input id="editor-volume-cover-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+						</div>
+						<div id="editor-cover-author-wrap" class="editor-cover-author-wrap" hidden>
+							<label for="editor-cover-author">Cover Author</label>
+							<input id="editor-cover-author" type="text" placeholder="Author name (optional)">
 						</div>
 					</div>
 				</div>
@@ -78,7 +86,7 @@
 				</div>
 			</div>
 
-			<p class="upload-hint">Drag rows or use the arrow buttons to reorder. Changes (including added or removed volumes) are applied only when you click Save Changes.</p>
+			<p class="upload-hint">Drag rows or use the arrow buttons to reorder. Click "Set Cover" on any volume to pick from its EPUB images, upload a custom cover, or use Title &amp; Author. Changes are applied only when you click Save Changes.</p>
 
 			<div id="editor-volumes-list" class="editor-volumes-list"></div>
 
@@ -91,6 +99,23 @@
 			</div>
 		</section>
 	</main>
+	<div id="cover-picker-modal" class="cover-picker-backdrop" hidden>
+		<div class="cover-picker-dialog" role="dialog" aria-modal="true" aria-labelledby="cover-picker-title">
+			<div class="cover-picker-head">
+				<h2 id="cover-picker-title">Choose Cover Image</h2>
+				<button type="button" id="btn-close-cover-picker" class="btn btn-sm btn-icon" aria-label="Close">&times;</button>
+			</div>
+			<div class="cover-picker-toolbar">
+				<select id="cover-picker-volume" class="cover-picker-select" hidden></select>
+				<div id="cover-picker-extra-actions" class="cover-picker-extra-actions" hidden>
+					<button type="button" id="btn-picker-upload" class="btn btn-sm">Upload Cover</button>
+					<button type="button" id="btn-picker-title" class="btn btn-sm">Title &amp; Author</button>
+				</div>
+			</div>
+			<div id="cover-picker-status" class="cover-picker-status" hidden></div>
+			<div id="cover-picker-grid" class="cover-picker-grid"></div>
+		</div>
+	</div>
 	<script id="series-edit-data" type="application/json">%s</script>
 	<script src="/static/admin_upload.js" defer></script>
 </body>

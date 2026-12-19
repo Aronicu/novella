@@ -47,6 +47,8 @@ Series :: struct {
 	cover_path:        string,
 	custom_cover_path: string,
 	cover_volume_id:   i64,
+	cover_mode:        string,
+	cover_author:      string,
 	is_private:        bool,
 	volume_count:      i64,
 	heart_count:       i64,
@@ -159,6 +161,8 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 			cover_path TEXT NOT NULL DEFAULT '',
 			custom_cover_path TEXT NOT NULL DEFAULT '',
 			cover_volume_id INTEGER NOT NULL DEFAULT 0,
+			cover_mode TEXT NOT NULL DEFAULT '',
+			cover_author TEXT NOT NULL DEFAULT '',
 			is_private INTEGER NOT NULL DEFAULT 0
 		);
 		CREATE TABLE IF NOT EXISTS volumes (
@@ -229,6 +233,12 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 		return col_err
 	}
 	if col_err := ensure_column(db, "series", "cover_volume_id", "INTEGER NOT NULL DEFAULT 0"); col_err != nil {
+		return col_err
+	}
+	if col_err := ensure_column(db, "series", "cover_mode", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
+		return col_err
+	}
+	if col_err := ensure_column(db, "series", "cover_author", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
 		return col_err
 	}
 	if col_err := ensure_column(db, "series", "is_private", "INTEGER NOT NULL DEFAULT 0"); col_err != nil {
@@ -1024,7 +1034,7 @@ get_series :: proc(db: ^sqlite3.Sqlite3, id: i64, allocator := context.allocator
 	s, s_found, s_err := sqlite3.query_one(
 		db,
 		Series,
-		"SELECT id, name, dir_name, author, cover_path, custom_cover_path, cover_volume_id, is_private FROM series WHERE id = ?1;",
+		"SELECT id, name, dir_name, author, cover_path, custom_cover_path, cover_volume_id, cover_mode, cover_author, is_private FROM series WHERE id = ?1;",
 		id,
 		allocator = allocator,
 	)
@@ -1090,6 +1100,8 @@ destroy_series :: proc(s: Series, allocator := context.allocator) {
 	delete(s.author, allocator)
 	delete(s.cover_path, allocator)
 	delete(s.custom_cover_path, allocator)
+	delete(s.cover_mode, allocator)
+	delete(s.cover_author, allocator)
 }
 
 destroy_series_list :: proc(series_list: []Series, allocator := context.allocator) {
