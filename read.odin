@@ -752,6 +752,8 @@ render_read :: proc(
 		render_site_header(user, allow_registration),
 		toc_html,
 		vol.series_id,
+		escaped_chapter,
+		vol.series_id,
 		escaped_series,
 		escaped_volume,
 		escaped_chapter,
