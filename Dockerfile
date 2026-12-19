@@ -6,7 +6,6 @@ RUN apk add --no-cache \
     clang22 \
     g++ \
     git \
-    git-lfs \
     libxml2-dev \
     linux-headers \
     lld22 \
@@ -19,29 +18,26 @@ RUN apk add --no-cache \
 ENV PATH="/usr/lib/llvm22/bin:${PATH}"
 ENV LLVM_CONFIG="/usr/lib/llvm22/bin/llvm-config"
 
-RUN git clone --depth=1 --branch master https://github.com/odin-lang/Odin.git /opt/odin \
+ARG ODIN_REF=master
+
+RUN git init /opt/odin \
+    && git -C /opt/odin remote add origin https://github.com/odin-lang/Odin.git \
+    && git -C /opt/odin fetch --depth=1 origin "$ODIN_REF" \
+    && git -C /opt/odin checkout FETCH_HEAD \
     && cd /opt/odin \
     && ./build_odin.sh release
 
-ARG NOVELLA_REF=""
-
-RUN git lfs install --skip-repo \
-    && if [ -n "$NOVELLA_REF" ]; then \
-        git clone --depth=1 --branch "$NOVELLA_REF" https://github.com/Aronicu/novella.git /src/novella; \
-    else \
-        git clone --depth=1 https://github.com/Aronicu/novella.git /src/novella; \
-    fi \
-    && git -C /src/novella lfs pull
-
 WORKDIR /src/novella
 
-RUN cd sqlite3 && sh ./build.sh \
-    && cd /src/novella \
-    && NOVELLA_VERSION="$(git describe --tags --exact-match --match 'release*' 2>/dev/null || true)" \
-    && if [ -z "$NOVELLA_VERSION" ]; then \
-        NOVELLA_VERSION="dev-$(git log -1 --format=%cd --date=format:%Y-%m)-$(git rev-parse --short HEAD)"; \
-    fi \
-    && /opt/odin/odin build . -out:/src/novella/novella -o:speed -define:NOVELLA_VERSION="$NOVELLA_VERSION" \
+COPY sqlite3/build.sh sqlite3/build.sh
+COPY sqlite3/src sqlite3/src
+RUN sed -i 's/\r$//' sqlite3/build.sh && sh sqlite3/build.sh
+
+COPY . .
+
+ARG NOVELLA_VERSION=dev
+
+RUN /opt/odin/odin build . -out:/src/novella/novella -o:speed -define:NOVELLA_VERSION="$NOVELLA_VERSION" \
     && strip /src/novella/novella
 
 FROM alpine:3.25

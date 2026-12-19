@@ -44,6 +44,18 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
+          fetch-tags: true
+
+      - name: Determine Novella version
+        id: version
+        run: |
+          ver="$(git describe --tags --exact-match --match 'release*' 2>/dev/null || true)"
+          if [ -z "$ver" ]; then
+            ver="dev-$(git log -1 --format=%cd --date=format:%Y-%m)-$(git rev-parse --short HEAD)"
+          fi
+          echo "value=$ver" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -72,7 +84,7 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
-            NOVELLA_REF=${{ github.ref_name }}
+            NOVELLA_VERSION=${{ steps.version.outputs.value }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
