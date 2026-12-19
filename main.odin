@@ -296,8 +296,9 @@ render_continue_reading_section :: proc(items: []History_Entry) -> string {
 		status_text := "Completed" if item.completed else "In progress"
 		fmt.sbprintf(
 			&sb,
-			`<a class="continue-card" href="%s"><img src="%s" alt="%s"><div class="continue-card-body"><h3>%s</h3><p class="continue-volume">%s</p><p class="continue-chapter">%s</p><span class="history-badge%s">%s</span></div></a>`,
+			`<a class="continue-card" href="%s" data-series-url="/series/%d"><img src="%s" alt="%s"><div class="continue-card-body"><h3>%s</h3><p class="continue-volume">%s</p><p class="continue-chapter">%s</p><span class="history-badge%s">%s</span></div></a>`,
 			escape_html(href),
+			item.series_id,
 			escape_html(cover),
 			escape_html(item.series_name),
 			escape_html(item.series_name),
@@ -464,7 +465,7 @@ render_history_row :: proc(item: History_Entry) -> string {
 	badge_text := "Completed" if item.completed else "In progress"
 	ts := format_timestamp_utc(item.updated_at, context.temp_allocator)
 	return fmt.tprintf(
-		`<article id="history-row-%d-%d" class="history-row%s"><img class="history-cover" src="%s" alt="%s"><div class="history-info"><p class="history-series"><a href="/series/%d">%s</a></p><p class="history-volume">%s</p><p class="history-chapter"><a href="%s">%s</a></p><div class="history-meta"><span class="history-badge%s">%s</span><span class="history-time">%s</span></div></div><form class="chapter-check-form" method="post" action="/history/%d/%d/toggle" data-on:submit__prevent="@post('/history/%d/%d/toggle')"><button type="submit" class="chapter-check-btn%s" aria-pressed="%s" title="%s">&#10003;</button></form></article>`,
+		`<article id="history-row-%d-%d" class="history-row%s"><img class="history-cover" src="%s" alt="%s"><div class="history-info"><p class="history-series"><a href="/series/%d">%s</a></p><p class="history-volume">%s</p><p class="history-chapter"><a href="%s" data-series-url="/series/%d">%s</a></p><div class="history-meta"><span class="history-badge%s">%s</span><span class="history-time">%s</span></div></div><form class="chapter-check-form" method="post" action="/history/%d/%d/toggle" data-on:submit__prevent="@post('/history/%d/%d/toggle')"><button type="submit" class="chapter-check-btn%s" aria-pressed="%s" title="%s">&#10003;</button></form></article>`,
 		item.volume_id,
 		item.chapter,
 		row_cls,
@@ -474,6 +475,7 @@ render_history_row :: proc(item: History_Entry) -> string {
 		escape_html(item.series_name),
 		escape_html(item.volume_name),
 		escape_html(href),
+		item.series_id,
 		escape_html(ch_label),
 		badge_cls,
 		badge_text,

@@ -178,6 +178,7 @@ test_progress_rendering :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(idx_html, `id="continue-reading"`))
 	testing.expect(t, strings.contains(idx_html, `src="/static/cover-fallback.png"`))
 	testing.expect(t, strings.contains(idx_html, `href="/read/28/4#para-9"`))
+	testing.expect(t, strings.contains(idx_html, `data-series-url="/series/4"`))
 	testing.expect(t, strings.contains(idx_html, `href="/history"`))
 	testing.expect(t, strings.contains(idx_html, `pageshow`))
 
@@ -186,5 +187,6 @@ test_progress_rendering :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(hist_html, `src="/static/cover-fallback.png"`))
 	testing.expect(t, strings.contains(hist_html, `action="/history/28/4/toggle"`))
 	testing.expect(t, strings.contains(hist_html, `href="/read/28/4#para-9"`))
+	testing.expect(t, strings.contains(hist_html, `data-series-url="/series/4"`))
 	testing.expect(t, strings.contains(hist_html, `pageshow`))
 }
