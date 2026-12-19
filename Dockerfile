@@ -37,7 +37,11 @@ WORKDIR /src/novella
 
 RUN cd sqlite3 && sh ./build.sh \
     && cd /src/novella \
-    && /opt/odin/odin build . -out:/src/novella/novella -o:speed \
+    && NOVELLA_VERSION="$(git describe --tags --exact-match --match 'release*' 2>/dev/null || true)" \
+    && if [ -z "$NOVELLA_VERSION" ]; then \
+        NOVELLA_VERSION="dev-$(git log -1 --format=%cd --date=format:%Y-%m)-$(git rev-parse --short HEAD)"; \
+    fi \
+    && /opt/odin/odin build . -out:/src/novella/novella -o:speed -define:NOVELLA_VERSION="$NOVELLA_VERSION" \
     && strip /src/novella/novella
 
 FROM alpine:3.25

@@ -383,6 +383,19 @@ open_properties_dialog :: proc(state: ^Tray_State) {
 	)
 	set_ctrl_font(lbl_hint, dlg.font)
 
+	lbl_version := win.CreateWindowExW(
+		0,
+		static_cls,
+		win.utf8_to_wstring(fmt.tprintf("Version: %s", NOVELLA_VERSION), context.temp_allocator),
+		win.WS_CHILD | win.WS_VISIBLE | win.SS_LEFT,
+		16, 209, 250, 20,
+		hwnd,
+		nil,
+		state.hinstance,
+		nil,
+	)
+	set_ctrl_font(lbl_version, dlg.font)
+
 	save_btn := win.CreateWindowExW(
 		0,
 		btn_cls,

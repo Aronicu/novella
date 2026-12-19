@@ -41,6 +41,7 @@ docker run -d \
 
 | Flag | Description |
 | :--- | :--- |
+| `--version` | Print the Novella version and exit |
 | `--server` | Run the HTTP server without the tray UI |
 | `--scan` | Scan `library_dir` into `novella.db` and exit |
 | `--portable` | Skip the Windows installer and run from the current folder |

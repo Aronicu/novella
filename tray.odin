@@ -42,18 +42,22 @@ Standalone_Scan_Result :: struct {
 	message: string,
 }
 
-tray_tooltip_text :: proc(status: Server_Status, port: int, crash_retries: int) -> string {
+tray_version_label :: proc(version := NOVELLA_VERSION) -> string {
+	return fmt.tprintf("Novella %s", version)
+}
+
+tray_tooltip_text :: proc(status: Server_Status, port: int, crash_retries: int, version := NOVELLA_VERSION) -> string {
 	switch status {
 	case .Running:
-		return fmt.tprintf("Novella - Running (port %d)", port)
+		return fmt.tprintf("Novella (%s) - Running (port %d)", version, port)
 	case .Starting:
-		return fmt.tprintf("Novella - Starting (port %d)...", port)
+		return fmt.tprintf("Novella (%s) - Starting (port %d)...", version, port)
 	case .Retrying:
-		return fmt.tprintf("Novella - Restarting (%d/%d)...", crash_retries, MAX_CRASH_RETRIES)
+		return fmt.tprintf("Novella (%s) - Restarting (%d/%d)...", version, crash_retries, MAX_CRASH_RETRIES)
 	case .Stopped:
-		return "Novella - Stopped"
+		return fmt.tprintf("Novella (%s) - Stopped", version)
 	}
-	return "Novella"
+	return fmt.tprintf("Novella (%s)", version)
 }
 
 tray_status_label :: proc(status: Server_Status, port: int, crash_retries: int) -> string {

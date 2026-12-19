@@ -12,6 +12,8 @@ import http "core:http/server"
 import "epub"
 import "sqlite3"
 
+NOVELLA_VERSION :: #config(NOVELLA_VERSION, "dev")
+
 INDEX_TEMPLATE :: #load("views/index.html", string)
 SERIES_TEMPLATE :: #load("views/components/series.html", string)
 SERIES_PAGE_TEMPLATE :: #load("views/series.html", string)
@@ -2208,6 +2210,8 @@ run_scan_mode :: proc() {
 	context.logger = logger
 	defer destroy_app_logger(logger, is_file)
 
+	log.infof("Novella %s", NOVELLA_VERSION)
+
 	cfg_path := config_file_path(exe_dir, context.temp_allocator)
 	cfg, _ := load_config(cfg_path)
 	defer destroy_config(&cfg)
@@ -2247,6 +2251,8 @@ run_server_mode :: proc() {
 	logger, is_file := init_file_logger(exe_dir)
 	context.logger = logger
 	defer destroy_app_logger(logger, is_file)
+
+	log.infof("Novella %s", NOVELLA_VERSION)
 
 	cfg_path := config_file_path(exe_dir, context.temp_allocator)
 	cfg, _ := load_config(cfg_path)
@@ -2377,6 +2383,7 @@ run_server_mode :: proc() {
 	}
 	start_server_control_thread(&ctl)
 
+	ipc_write_line(fmt.tprintf("Novella %s", NOVELLA_VERSION), &out_lock)
 	ipc_write_line("READY", &out_lock)
 
 	serve_err := http.serve(&s)
@@ -2389,12 +2396,20 @@ run_server_mode :: proc() {
 	log.info("server stopped cleanly")
 }
 
+run_version_mode :: proc() {
+	ipc_write_line(fmt.tprintf("Novella %s", NOVELLA_VERSION))
+}
+
 main :: proc() {
 	portable := false
 	force_install := false
 	uninstall := false
 	quiet := false
 	for arg in os.args[1:] {
+		if arg == "--version" || arg == "-v" || arg == "version" {
+			run_version_mode()
+			return
+		}
 		if arg == "--server" {
 			run_server_mode()
 			return

@@ -6,6 +6,23 @@ cd "$DIR"
 
 MODE="${1:-release}"
 
+get_version() {
+    ver="$(git describe --tags --exact-match --match 'release*' 2>/dev/null || true)"
+    if [ -n "$ver" ]; then
+        printf '%s' "$ver"
+        return
+    fi
+    date_part="$(git log -1 --format=%cd --date=format:%Y-%m 2>/dev/null || true)"
+    hash_part="$(git rev-parse --short HEAD 2>/dev/null || true)"
+    if [ -n "$date_part" ] && [ -n "$hash_part" ]; then
+        printf 'dev-%s-%s' "$date_part" "$hash_part"
+        return
+    fi
+    printf 'dev'
+}
+
+NOVELLA_VERSION="$(get_version)"
+
 ensure_sqlite3() {
     if [ "$(uname -s)" = "Darwin" ]; then
         if [ ! -f "sqlite3/lib/darwin/libsqlite3.a" ]; then
@@ -22,17 +39,17 @@ case "$MODE" in
     release)
         ensure_sqlite3
         mkdir -p build
-        odin build . -out:build/novella -o:speed -extra-linker-flags:"-landroid_pthread_stub"
+        odin build . -out:build/novella -o:speed -extra-linker-flags:"-landroid_pthread_stub" -define:NOVELLA_VERSION="$NOVELLA_VERSION"
         ;;
     debug)
         ensure_sqlite3
         mkdir -p build
-        odin build . -out:build/novella -debug -o:none -extra-linker-flags:"-landroid_pthread_stub"
+        odin build . -out:build/novella -debug -o:none -extra-linker-flags:"-landroid_pthread_stub" -define:NOVELLA_VERSION="$NOVELLA_VERSION"
         ;;
     test)
         ensure_sqlite3
         mkdir -p build
-        odin test . -out:build/novella_test
+        odin test . -out:build/novella_test -define:NOVELLA_VERSION="$NOVELLA_VERSION"
         ;;
     *)
         echo "Usage: $0 [release|debug|test]" >&2

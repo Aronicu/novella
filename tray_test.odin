@@ -4,10 +4,12 @@ import "core:testing"
 
 @(test)
 test_tray_status_formatting :: proc(t: ^testing.T) {
-	testing.expect_value(t, tray_tooltip_text(.Running, 3000, 0), "Novella - Running (port 3000)")
-	testing.expect_value(t, tray_tooltip_text(.Starting, 8080, 0), "Novella - Starting (port 8080)...")
-	testing.expect_value(t, tray_tooltip_text(.Retrying, 3000, 2), "Novella - Restarting (2/3)...")
-	testing.expect_value(t, tray_tooltip_text(.Stopped, 3000, 0), "Novella - Stopped")
+	testing.expect(t, len(NOVELLA_VERSION) > 0)
+	testing.expect_value(t, tray_version_label("release-2026-12b"), "Novella release-2026-12b")
+	testing.expect_value(t, tray_tooltip_text(.Running, 3000, 0, "dev-2026-12-abc1234"), "Novella (dev-2026-12-abc1234) - Running (port 3000)")
+	testing.expect_value(t, tray_tooltip_text(.Starting, 8080, 0, "dev-2026-12-abc1234"), "Novella (dev-2026-12-abc1234) - Starting (port 8080)...")
+	testing.expect_value(t, tray_tooltip_text(.Retrying, 3000, 2, "dev-2026-12-abc1234"), "Novella (dev-2026-12-abc1234) - Restarting (2/3)...")
+	testing.expect_value(t, tray_tooltip_text(.Stopped, 3000, 0, "dev-2026-12-abc1234"), "Novella (dev-2026-12-abc1234) - Stopped")
 
 	testing.expect_value(t, tray_status_label(.Running, 3000, 0), "Server: Running (port 3000)")
 	testing.expect_value(t, tray_status_label(.Stopped, 3000, 0), "Server: Stopped")

@@ -5,7 +5,7 @@ import "core:strings"
 
 APP_NAME :: "Novella"
 APP_PUBLISHER :: "Novella"
-APP_VERSION :: "1.0.0"
+APP_VERSION :: NOVELLA_VERSION
 APP_EXE_NAME :: "novella.exe"
 APP_SHORTCUT_NAME :: "Novella.lnk"
 APP_DESCRIPTION :: "Novella Light Novel Server"

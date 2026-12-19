@@ -29,6 +29,7 @@ NIIF_ERROR :: 0x00000003
 JOB_OBJECT_EXTENDED_LIMIT_INFO_CLASS :: 9
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE :: 0x00002000
 
+IDM_VERSION :: 1000
 IDM_STATUS :: 1001
 IDM_OPEN_WEBSITE :: 1002
 IDM_OPEN_LIBRARY :: 1003
@@ -870,8 +871,10 @@ show_tray_context_menu :: proc(state: ^Tray_State) {
 	}
 	defer win.DestroyMenu(menu)
 
+	version_label := tray_version_label()
 	status_label := tray_status_label(state.status, state.cfg.port, state.crash_retries)
 
+	_ = win.AppendMenuW(menu, win.MF_STRING | win.MF_GRAYED, IDM_VERSION, win.utf8_to_wstring(version_label, context.temp_allocator))
 	_ = win.AppendMenuW(menu, win.MF_STRING | win.MF_GRAYED, IDM_STATUS, win.utf8_to_wstring(status_label, context.temp_allocator))
 	_ = win.AppendMenuW(menu, win.MF_SEPARATOR, 0, nil)
 
