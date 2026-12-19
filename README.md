@@ -10,7 +10,6 @@
 
 ## Features
 
-- **Pure Odin** — single binary with embedded templates, styles, and [EPUB parser](epub/README.md)
 - **Series & Volumes** — organizes `library/` folders into series and standalone `.epub` files
 - **Web Reader** — chapter navigation, reading progress, history, and favorites
 - **Accounts & Admin** — registration toggle, private series, and browser-based EPUB uploads (first user becomes admin)
