@@ -7,7 +7,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
-import "epub"
+import "../epub"
 
 Epub_Image_Entry :: struct {
 	path:       string,

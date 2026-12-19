@@ -2,8 +2,8 @@ package main
 
 import "core:strings"
 import "core:testing"
-import "epub"
-import "sqlite3"
+import "../epub"
+import "../sqlite3"
 
 @(test)
 test_progress_db_lifecycle :: proc(t: ^testing.T) {

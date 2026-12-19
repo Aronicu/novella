@@ -3,8 +3,8 @@ package main
 import "core:os"
 import "core:strings"
 import "core:testing"
-import "epub"
-import "sqlite3"
+import "../epub"
+import "../sqlite3"
 
 @(test)
 test_scan_library :: proc(t: ^testing.T) {

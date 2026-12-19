@@ -28,8 +28,8 @@ UPLOAD_COVER_LIMITS := http.Limits{
 	rate_add = time.Second,
 }
 
-UPLOAD_REVIEW_TEMPLATE :: #load("views/admin_upload_review.html", string)
-SERIES_EDIT_TEMPLATE :: #load("views/admin_series_edit.html", string)
+UPLOAD_REVIEW_TEMPLATE :: #load("../views/admin_upload_review.html", string)
+SERIES_EDIT_TEMPLATE :: #load("../views/admin_series_edit.html", string)
 
 Stream_Upload_State :: struct {
 	app:           ^App,

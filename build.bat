@@ -17,25 +17,25 @@ if "%NOVELLA_VERSION%"=="" set NOVELLA_VERSION=dev
 
 if /I "%MODE%"=="release" (
     if not exist build mkdir build
-    odin build . -out:build\novella.exe -o:speed -subsystem:windows -resource:novella.rc -define:NOVELLA_VERSION=%NOVELLA_VERSION%
+    odin build src -out:build\novella.exe -o:speed -subsystem:windows -resource:novella.rc -define:NOVELLA_VERSION=%NOVELLA_VERSION%
     exit /b !ERRORLEVEL!
 )
 
 if /I "%MODE%"=="debug" (
     if not exist build mkdir build
-    odin build . -out:build\novella.exe -debug -o:none -subsystem:windows -resource:novella.rc -define:NOVELLA_VERSION=%NOVELLA_VERSION%
+    odin build src -out:build\novella.exe -debug -o:none -subsystem:windows -resource:novella.rc -define:NOVELLA_VERSION=%NOVELLA_VERSION%
     exit /b !ERRORLEVEL!
 )
 
 if /I "%MODE%"=="console" (
     if not exist build mkdir build
-    odin build . -out:build\novella.exe -debug -o:none -subsystem:console -resource:novella.rc -define:NOVELLA_VERSION=%NOVELLA_VERSION%
+    odin build src -out:build\novella.exe -debug -o:none -subsystem:console -resource:novella.rc -define:NOVELLA_VERSION=%NOVELLA_VERSION%
     exit /b !ERRORLEVEL!
 )
 
 if /I "%MODE%"=="test" (
     if not exist build mkdir build
-    odin test . -out:build\novella_test.exe -define:NOVELLA_VERSION=%NOVELLA_VERSION%
+    odin test src -out:build\novella_test.exe -define:NOVELLA_VERSION=%NOVELLA_VERSION%
     exit /b !ERRORLEVEL!
 )
 

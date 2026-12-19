@@ -4,7 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:strings"
 import "core:time"
-import "sqlite3"
+import "../sqlite3"
 
 Progress_Error :: union {
 	sqlite3.Error,

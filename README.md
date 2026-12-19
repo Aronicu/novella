@@ -90,7 +90,7 @@ Outputs `build\novella.exe`. Other modes: `debug`, `console`, `test`.
 
 ```sh
 cd sqlite3 && sh ./build.sh && cd ..
-odin build . -out:novella -o:speed
+odin build src -out:novella -o:speed
 ./novella --server
 ```
 

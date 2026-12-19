@@ -7,7 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "sqlite3"
+import "../sqlite3"
 
 @(test)
 test_natural_sort_order :: proc(t: ^testing.T) {

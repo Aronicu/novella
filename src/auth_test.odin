@@ -3,8 +3,8 @@ package main
 import "core:strings"
 import "core:testing"
 import "core:time"
-import "epub"
-import "sqlite3"
+import "../epub"
+import "../sqlite3"
 
 @(test)
 test_password_hash_and_verify :: proc(t: ^testing.T) {

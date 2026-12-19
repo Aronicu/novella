@@ -2,13 +2,13 @@ package main
 
 import "core:strings"
 
-STATIC_ADMIN_UPLOAD_JS :: #load("static/admin_upload.js")
-STATIC_COVER_FALLBACK_PNG :: #load("static/cover-fallback.png")
-STATIC_ICON_ICO :: #load("static/icon.ico")
-STATIC_ICON_PNG :: #load("static/icon.png")
-STATIC_LOGO_PNG :: #load("static/logo.png")
-STATIC_READER_JS :: #load("static/reader.js")
-STATIC_STYLE_CSS :: #load("static/style.css")
+STATIC_ADMIN_UPLOAD_JS :: #load("../static/admin_upload.js")
+STATIC_COVER_FALLBACK_PNG :: #load("../static/cover-fallback.png")
+STATIC_ICON_ICO :: #load("../static/icon.ico")
+STATIC_ICON_PNG :: #load("../static/icon.png")
+STATIC_LOGO_PNG :: #load("../static/logo.png")
+STATIC_READER_JS :: #load("../static/reader.js")
+STATIC_STYLE_CSS :: #load("../static/style.css")
 
 Embedded_Static_Asset :: struct {
 	name: string,

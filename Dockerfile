@@ -37,7 +37,7 @@ COPY . .
 
 ARG NOVELLA_VERSION=dev
 
-RUN /opt/odin/odin build . -out:/src/novella/novella -o:speed -define:NOVELLA_VERSION="$NOVELLA_VERSION" \
+RUN /opt/odin/odin build src -out:/src/novella/novella -o:speed -define:NOVELLA_VERSION="$NOVELLA_VERSION" \
     && strip /src/novella/novella
 
 FROM alpine:3.25

@@ -39,17 +39,17 @@ case "$MODE" in
     release)
         ensure_sqlite3
         mkdir -p build
-        odin build . -out:build/novella -o:speed -extra-linker-flags:"-landroid_pthread_stub" -define:NOVELLA_VERSION="$NOVELLA_VERSION"
+        odin build src -out:build/novella -o:speed -extra-linker-flags:"-landroid_pthread_stub" -define:NOVELLA_VERSION="$NOVELLA_VERSION"
         ;;
     debug)
         ensure_sqlite3
         mkdir -p build
-        odin build . -out:build/novella -debug -o:none -extra-linker-flags:"-landroid_pthread_stub" -define:NOVELLA_VERSION="$NOVELLA_VERSION"
+        odin build src -out:build/novella -debug -o:none -extra-linker-flags:"-landroid_pthread_stub" -define:NOVELLA_VERSION="$NOVELLA_VERSION"
         ;;
     test)
         ensure_sqlite3
         mkdir -p build
-        odin test . -out:build/novella_test -define:NOVELLA_VERSION="$NOVELLA_VERSION"
+        odin test src -out:build/novella_test -define:NOVELLA_VERSION="$NOVELLA_VERSION"
         ;;
     *)
         echo "Usage: $0 [release|debug|test]" >&2

@@ -16,8 +16,8 @@ import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "epub"
-import "sqlite3"
+import "../epub"
+import "../sqlite3"
 
 Upload_Error :: union {
 	Scan_Error,

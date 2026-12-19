@@ -2,9 +2,9 @@ package main
 
 import "core:fmt"
 import "core:strings"
-import "epub"
+import "../epub"
 
-READ_PAGE_TEMPLATE :: #load("views/read.html", string)
+READ_PAGE_TEMPLATE :: #load("../views/read.html", string)
 
 Chapter_Entry :: struct {
 	label:    string,

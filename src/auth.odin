@@ -9,7 +9,7 @@ import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:time"
-import "sqlite3"
+import "../sqlite3"
 
 SESSION_COOKIE_NAME :: "novella_session"
 SESSION_MAX_AGE_SECS :: 30 * 24 * 60 * 60

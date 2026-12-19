@@ -9,20 +9,20 @@ import "core:sync"
 import "core:terminal"
 import "core:time"
 import http "core:http/server"
-import "epub"
-import "sqlite3"
+import "../epub"
+import "../sqlite3"
 
 NOVELLA_VERSION :: #config(NOVELLA_VERSION, "dev")
 
-INDEX_TEMPLATE :: #load("views/index.html", string)
-SERIES_TEMPLATE :: #load("views/components/series.html", string)
-SERIES_PAGE_TEMPLATE :: #load("views/series.html", string)
-VOLUME_TEMPLATE :: #load("views/components/volume.html", string)
-LOGIN_TEMPLATE :: #load("views/login.html", string)
-SIGNUP_TEMPLATE :: #load("views/signup.html", string)
-PROFILE_TEMPLATE :: #load("views/profile.html", string)
-ADMIN_TEMPLATE :: #load("views/admin.html", string)
-HISTORY_TEMPLATE :: #load("views/history.html", string)
+INDEX_TEMPLATE :: #load("../views/index.html", string)
+SERIES_TEMPLATE :: #load("../views/components/series.html", string)
+SERIES_PAGE_TEMPLATE :: #load("../views/series.html", string)
+VOLUME_TEMPLATE :: #load("../views/components/volume.html", string)
+LOGIN_TEMPLATE :: #load("../views/login.html", string)
+SIGNUP_TEMPLATE :: #load("../views/signup.html", string)
+PROFILE_TEMPLATE :: #load("../views/profile.html", string)
+ADMIN_TEMPLATE :: #load("../views/admin.html", string)
+HISTORY_TEMPLATE :: #load("../views/history.html", string)
 
 App :: struct {
 	db:           ^sqlite3.Sqlite3,

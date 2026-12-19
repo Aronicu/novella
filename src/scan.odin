@@ -8,8 +8,8 @@ import "core:log"
 import "core:os"
 import "core:slice"
 import "core:strings"
-import "epub"
-import "sqlite3"
+import "../epub"
+import "../sqlite3"
 
 Scan_Error :: union {
 	sqlite3.Error,
