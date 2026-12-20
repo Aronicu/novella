@@ -9,6 +9,8 @@ STATIC_ICON_PNG :: #load("../static/icon.png")
 STATIC_LOGO_PNG :: #load("../static/logo.png")
 STATIC_READER_JS :: #load("../static/reader.js")
 STATIC_STYLE_CSS :: #load("../static/style.css")
+STATIC_THEME_INIT_JS :: #load("../static/theme-init.js")
+STATIC_THEME_JS :: #load("../static/theme.js")
 
 Embedded_Static_Asset :: struct {
 	name: string,
@@ -23,6 +25,8 @@ EMBEDDED_STATIC_ASSETS :: [?]Embedded_Static_Asset{
 	{"logo.png", STATIC_LOGO_PNG},
 	{"reader.js", STATIC_READER_JS},
 	{"style.css", STATIC_STYLE_CSS},
+	{"theme-init.js", STATIC_THEME_INIT_JS},
+	{"theme.js", STATIC_THEME_JS},
 }
 
 lookup_embedded_static_asset :: proc(route_suffix: string) -> (name: string, data: []byte, ok: bool) {

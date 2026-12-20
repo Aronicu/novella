@@ -13,6 +13,8 @@ test_embedded_static_assets :: proc(t: ^testing.T) {
 		"/logo.png",
 		"/reader.js",
 		"/style.css",
+		"/theme-init.js",
+		"/theme.js",
 	}
 
 	for route in expected {

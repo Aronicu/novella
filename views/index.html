@@ -10,6 +10,7 @@
 	<link rel="preconnect" href="https://fonts.googleapis.com">
 	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 	<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,600;1,7..72,400&display=swap">
+	<script src="/static/theme-init.js"></script>
 	<link rel="stylesheet" href="/static/style.css">
 	<script type="module" src="https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js"></script>
 </head>
@@ -24,5 +25,6 @@
 		</section>
 	</main>
 	<script>window.addEventListener('pageshow',function(e){if(e.persisted){window.location.reload();}});document.addEventListener('click',function(ev){if(ev.defaultPrevented||ev.button!==0||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey){return;}var a=ev.target.closest('a[data-series-url]');if(!a||(a.target&&a.target!=='_self')){return;}var s=a.getAttribute('data-series-url');if(!s){return;}ev.preventDefault();try{history.pushState(null,'',s);}catch(e){}window.location.assign(a.href);});</script>
+	<script src="/static/theme.js" defer></script>
 </body>
 </html>

@@ -46,7 +46,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           lfs: true
-          fetch-tags: true
+          fetch-tags: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       - name: Determine Novella version
         id: version

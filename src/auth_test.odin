@@ -343,12 +343,29 @@ test_admin_stats_and_views_rendering :: proc(t: ^testing.T) {
 	guest_index := render_index(hearted_items[:], nil)
 	testing.expect(t, strings.contains(guest_index, `href="/login"`))
 	testing.expect(t, strings.contains(guest_index, `href="/signup"`))
+	testing.expect(t, strings.contains(guest_index, `data-theme-toggle`))
 	testing.expect(t, !strings.contains(guest_index, `href="/admin"`))
+	testing.expect(t, !strings.contains(guest_index, `id="user-menu"`))
 
 	admin_index := render_index(hearted_items[:], &admin_user)
+	testing.expect(t, strings.contains(admin_index, `id="user-menu-trigger"`))
+	testing.expect(t, strings.contains(admin_index, `id="user-menu-panel"`))
 	testing.expect(t, strings.contains(admin_index, `href="/admin"`))
-	testing.expect(t, strings.contains(admin_index, `href="/profile"`))
+	testing.expect(t, strings.contains(admin_index, `href="/history"`))
+	testing.expect(t, strings.contains(admin_index, `data-theme-select`))
+	testing.expect(t, strings.contains(admin_index, `value="latte"`))
+	testing.expect(t, strings.contains(admin_index, `Light (Latte)`))
+	testing.expect(t, !strings.contains(admin_index, `frappe`))
 	testing.expect(t, strings.contains(admin_index, `action="/logout"`))
+	testing.expect(t, !strings.contains(admin_index, `href="/profile"`))
+
+	member_user := User{id = 99, email = "member@example.com", username = "member", is_admin = false}
+	member_index := render_index(hearted_items[:], &member_user)
+	testing.expect(t, strings.contains(member_index, `id="user-menu-trigger"`))
+	testing.expect(t, !strings.contains(member_index, `href="/admin"`))
+	testing.expect(t, strings.contains(member_index, `href="/history"`))
+	testing.expect(t, strings.contains(member_index, `data-theme-select`))
+	testing.expect(t, strings.contains(member_index, `action="/logout"`))
 
 	s := Series{id = 7, name = "Hearted Series", author = "Author"}
 	tocs := [0][]epub.Toc_Entry{}

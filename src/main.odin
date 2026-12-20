@@ -165,13 +165,20 @@ render_site_header :: proc(user: ^User, allow_registration := true) -> string {
 	nav := strings.builder_make(context.temp_allocator)
 	strings.write_string(&nav, `<header class="site-header"><a class="site-brand" href="/"><img class="site-logo" src="/static/logo.png" alt="Novella"></a><nav class="site-nav">`)
 	if user != nil {
+		fmt.sbprintf(
+			&nav,
+			`<div class="user-menu" id="user-menu"><button type="button" id="user-menu-trigger" class="user-menu-trigger" aria-haspopup="true" aria-expanded="false" aria-controls="user-menu-panel"><span class="user-menu-avatar" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2c-4.42 0-8 2.24-8 5v1h16v-1c0-2.76-3.58-5-8-5z"/></svg></span><span class="user-menu-name">%s</span><span class="user-menu-caret" aria-hidden="true"></span></button><div id="user-menu-panel" class="user-menu-panel" role="menu" hidden>`,
+			escape_html(user.username),
+		)
 		if user.is_admin {
-			strings.write_string(&nav, `<a href="/admin">Admin</a>`)
+			strings.write_string(&nav, `<a class="user-menu-item" href="/admin" role="menuitem">Admin</a>`)
 		}
-		strings.write_string(&nav, `<a href="/history">History</a>`)
-		fmt.sbprintf(&nav, `<a href="/profile">@%s</a>`, escape_html(user.username))
-		strings.write_string(&nav, `<form method="post" action="/logout" class="nav-logout-form"><button type="submit" class="nav-btn">Log Out</button></form>`)
+		strings.write_string(&nav, `<a class="user-menu-item" href="/history" role="menuitem">History</a>`)
+		strings.write_string(&nav, `<div class="user-menu-item user-menu-theme-row" role="none"><label for="theme-select">Theme</label><select id="theme-select" class="user-menu-select" data-theme-select aria-label="Theme"><option value="mocha">Dark (Mocha)</option><option value="latte">Light (Latte)</option></select></div>`)
+		strings.write_string(&nav, `<form method="post" action="/logout" class="user-menu-logout-form" role="none"><button type="submit" class="user-menu-item user-menu-logout-btn" role="menuitem">Log Out</button></form>`)
+		strings.write_string(&nav, `</div></div>`)
 	} else {
+		strings.write_string(&nav, `<button type="button" class="nav-btn theme-toggle-btn" data-theme-toggle aria-label="Switch color theme" title="Switch color theme"><span class="theme-opt-latte" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg><span>Light</span></span><span class="theme-opt-mocha" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg><span>Dark</span></span></button>`)
 		strings.write_string(&nav, `<a href="/login">Log In</a>`)
 		if allow_registration {
 			strings.write_string(&nav, `<a class="nav-primary" href="/signup">Sign Up</a>`)
