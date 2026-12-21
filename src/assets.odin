@@ -1,3 +1,4 @@
+#+feature dynamic-literals
 package main
 
 import "core:strings"
@@ -12,21 +13,16 @@ STATIC_STYLE_CSS :: #load("../static/style.css")
 STATIC_THEME_INIT_JS :: #load("../static/theme-init.js")
 STATIC_THEME_JS :: #load("../static/theme.js")
 
-Embedded_Static_Asset :: struct {
-	name: string,
-	data: []byte,
-}
-
-EMBEDDED_STATIC_ASSETS :: [?]Embedded_Static_Asset{
-	{"admin_upload.js", STATIC_ADMIN_UPLOAD_JS},
-	{"cover-fallback.png", STATIC_COVER_FALLBACK_PNG},
-	{"icon.ico", STATIC_ICON_ICO},
-	{"icon.png", STATIC_ICON_PNG},
-	{"logo.png", STATIC_LOGO_PNG},
-	{"reader.js", STATIC_READER_JS},
-	{"style.css", STATIC_STYLE_CSS},
-	{"theme-init.js", STATIC_THEME_INIT_JS},
-	{"theme.js", STATIC_THEME_JS},
+Embedded_Static_Assets := map[string][]byte {
+	"admin_upload.js"    = STATIC_ADMIN_UPLOAD_JS,
+	"cover-fallback.png" = STATIC_COVER_FALLBACK_PNG,
+	"icon.ico"           = STATIC_ICON_ICO,
+	"icon.png"           = STATIC_ICON_PNG,
+	"logo.png"           = STATIC_LOGO_PNG,
+	"reader.js"          = STATIC_READER_JS,
+	"style.css"          = STATIC_STYLE_CSS,
+	"theme-init.js"      = STATIC_THEME_INIT_JS,
+	"theme.js"           = STATIC_THEME_JS,
 }
 
 lookup_embedded_static_asset :: proc(route_suffix: string) -> (name: string, data: []byte, ok: bool) {
@@ -34,10 +30,9 @@ lookup_embedded_static_asset :: proc(route_suffix: string) -> (name: string, dat
 	if len(trimmed) == 0 {
 		return "", nil, false
 	}
-	for asset in EMBEDDED_STATIC_ASSETS {
-		if asset.name == trimmed {
-			return asset.name, asset.data, true
-		}
+
+	if data, ok := Embedded_Static_Assets[trimmed]; ok {
+		return trimmed, data, true
 	}
 	return "", nil, false
 }
