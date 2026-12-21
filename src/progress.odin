@@ -199,12 +199,9 @@ toggle_chapter_completed :: proc(
 	chapter_label: string,
 	allocator := context.temp_allocator,
 ) -> (progress: Chapter_Progress, err: Progress_Error) {
-	existing, found, g_err := get_chapter_progress(db, user_id, volume_id, chapter, context.allocator)
+	existing, found, g_err := get_chapter_progress(db, user_id, volume_id, chapter, context.temp_allocator)
 	if g_err != nil {
 		return {}, g_err
-	}
-	defer if found {
-		destroy_chapter_progress(existing, context.allocator)
 	}
 
 	now := time.to_unix_seconds(time.now())

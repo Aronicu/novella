@@ -2,6 +2,7 @@ package main
 
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -87,6 +88,7 @@ is_datastar_request :: proc(ctx: ^http.Ctx) -> bool {
 	return ok && strings.equal_fold(val, "true")
 }
 
+// TODO(Aronic): Put on utils
 respond_html_no_store :: proc(ctx: ^http.Ctx, html: string) {
 	_ = http.set_header(ctx, .Cache_Control, "no-store")
 	http.respond_html(ctx, html)
@@ -1528,12 +1530,16 @@ destroy_app_logger :: proc(logger: log.Logger, is_file: bool) {
 }
 
 run_scan_mode :: proc() {
-	exe_dir, has_dir := get_exe_dir()
-	defer delete(exe_dir)
+	startup_arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&startup_arena)
+	defer mem.dynamic_arena_destroy(&startup_arena)
+	startup_alloc := mem.dynamic_arena_allocator(&startup_arena)
+
+	exe_dir, has_dir := get_exe_dir(startup_alloc)
 	if has_dir {
 		_ = os.change_directory(exe_dir)
 	} else {
-		exe_dir = strings.clone(".")
+		exe_dir = strings.clone(".", startup_alloc)
 	}
 
 	logger, is_file := init_file_logger(exe_dir)
@@ -1543,11 +1549,9 @@ run_scan_mode :: proc() {
 	log.infof("Novella %s", NOVELLA_VERSION)
 
 	cfg_path := config_file_path(exe_dir, context.temp_allocator)
-	cfg, _ := load_config(cfg_path)
-	defer destroy_config(&cfg)
+	cfg, _ := load_config(cfg_path, startup_alloc)
 
-	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir)
-	defer delete(lib_dir)
+	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir, startup_alloc)
 	_ = ensure_dir_all(lib_dir)
 
 	db, db_err := sqlite3.open("novella.db")
@@ -1570,12 +1574,16 @@ run_scan_mode :: proc() {
 }
 
 run_server_mode :: proc() {
-	exe_dir, has_dir := get_exe_dir()
-	defer delete(exe_dir)
+	startup_arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&startup_arena)
+	defer mem.dynamic_arena_destroy(&startup_arena)
+	startup_alloc := mem.dynamic_arena_allocator(&startup_arena)
+
+	exe_dir, has_dir := get_exe_dir(startup_alloc)
 	if has_dir {
 		_ = os.change_directory(exe_dir)
 	} else {
-		exe_dir = strings.clone(".")
+		exe_dir = strings.clone(".", startup_alloc)
 	}
 
 	logger, is_file := init_file_logger(exe_dir)
@@ -1585,11 +1593,9 @@ run_server_mode :: proc() {
 	log.infof("Novella %s", NOVELLA_VERSION)
 
 	cfg_path := config_file_path(exe_dir, context.temp_allocator)
-	cfg, _ := load_config(cfg_path)
-	defer destroy_config(&cfg)
+	cfg, _ := load_config(cfg_path, startup_alloc)
 
-	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir)
-	defer delete(lib_dir)
+	lib_dir := resolve_path_from_base(exe_dir, cfg.library_dir, startup_alloc)
 	_ = ensure_dir_all(lib_dir)
 
 	out_lock: sync.Mutex
@@ -1610,8 +1616,7 @@ run_server_mode :: proc() {
 	}
 	log.infof("library scan complete: %d volume(s) added", added)
 
-	staging_dir := staging_root_dir(lib_dir)
-	defer delete(staging_dir)
+	staging_dir := staging_root_dir(lib_dir, startup_alloc)
 	cleanup_stale_uploads(staging_dir)
 
 	app := App{

@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:encoding/hex"
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -121,18 +122,11 @@ ensure_column :: proc(db: ^sqlite3.Sqlite3, table: string, column: string, defin
 		name: string,
 	}
 
-	pragma_sql := fmt.aprintf("PRAGMA table_info(%s);", table)
-	defer delete(pragma_sql)
+	pragma_sql := fmt.tprintf("PRAGMA table_info(%s);", table)
 
-	cols, q_err := sqlite3.query_all(db, Column_Info, pragma_sql)
+	cols, q_err := sqlite3.query_all(db, Column_Info, pragma_sql, allocator = context.temp_allocator)
 	if q_err != nil {
 		return q_err
-	}
-	defer {
-		for col in cols {
-			delete(col.name)
-		}
-		delete(cols)
 	}
 
 	for col in cols {
@@ -141,8 +135,7 @@ ensure_column :: proc(db: ^sqlite3.Sqlite3, table: string, column: string, defin
 		}
 	}
 
-	alter_sql := fmt.aprintf("ALTER TABLE %s ADD COLUMN %s %s;", table, column, definition)
-	defer delete(alter_sql)
+	alter_sql := fmt.tprintf("ALTER TABLE %s ADD COLUMN %s %s;", table, column, definition)
 
 	if exec_err := sqlite3.exec(db, alter_sql); exec_err != nil {
 		return exec_err
@@ -223,6 +216,7 @@ init_db :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 	if err != nil {
 		return err
 	}
+
 	if col_err := ensure_column(db, "series", "dir_name", "TEXT NOT NULL DEFAULT ''"); col_err != nil {
 		return col_err
 	}
@@ -267,11 +261,11 @@ backfill_volume_sort_order :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 		db,
 		i64,
 		"SELECT DISTINCT series_id FROM volumes WHERE sort_order <= 0;",
+		allocator = context.temp_allocator,
 	)
 	if s_err != nil {
 		return s_err
 	}
-	defer delete(series_ids)
 
 	Vol_Row :: struct {
 		id:         i64,
@@ -279,7 +273,14 @@ backfill_volume_sort_order :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 		sort_order: i64,
 	}
 
+	iter_arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&iter_arena)
+	defer mem.dynamic_arena_destroy(&iter_arena)
+	iter_alloc := mem.dynamic_arena_allocator(&iter_arena)
+
 	for sid in series_ids {
+		mem.dynamic_arena_reset(&iter_arena)
+
 		max_order, _, m_err := sqlite3.query_one(
 			db,
 			i64,
@@ -295,6 +296,7 @@ backfill_volume_sort_order :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 			Vol_Row,
 			"SELECT id, name, sort_order FROM volumes WHERE series_id = ?1 AND sort_order <= 0;",
 			sid,
+			allocator = iter_alloc,
 		)
 		if v_err != nil {
 			return v_err
@@ -308,22 +310,11 @@ backfill_volume_sort_order :: proc(db: ^sqlite3.Sqlite3) -> Scan_Error {
 		})
 
 		next_order := max_order + 1
-		update_err: Scan_Error = nil
 		for v in zero_vols {
 			if u_err := sqlite3.exec(db, "UPDATE volumes SET sort_order = ?1 WHERE id = ?2;", next_order, v.id); u_err != nil {
-				update_err = u_err
-				break
+				return u_err
 			}
 			next_order += 1
-		}
-
-		for v in zero_vols {
-			delete(v.name)
-		}
-		delete(zero_vols)
-
-		if update_err != nil {
-			return update_err
 		}
 	}
 
@@ -429,26 +420,29 @@ extract_author :: proc(book: ^epub.Book, allocator := context.allocator) -> stri
 }
 
 extract_epub_info :: proc(epub_path: string, covers_dir: string, allocator := context.allocator) -> (cover_path: string, author: string, ok: bool, err: Scan_Error) {
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
+
 	book, open_err := epub.open(epub_path)
 	if open_err != nil {
 		return "", "", false, open_err
 	}
 	defer epub.close(&book)
 
-	author = extract_author(&book, allocator)
+	author_tmp := extract_author(&book, arena_alloc)
 
-	cover_data, media_type, cover_err := epub.read_cover(&book)
+	cover_data, media_type, cover_err := epub.read_cover(&book, arena_alloc)
 	if cover_err != nil {
 		if e, is_epub := cover_err.(epub.Epub_Error); is_epub && e == .Cover_Not_Found {
-			return "", author, true, nil
+			return "", strings.clone(author_tmp, allocator) if len(author_tmp) > 0 else "", true, nil
 		}
-		delete(author, allocator)
 		return "", "", false, cover_err
 	}
-	defer delete(cover_data)
 
 	if len(cover_data) == 0 {
-		return "", author, true, nil
+		return "", strings.clone(author_tmp, allocator) if len(author_tmp) > 0 else "", true, nil
 	}
 
 	item_path := ""
@@ -465,28 +459,25 @@ extract_epub_info :: proc(epub_path: string, covers_dir: string, allocator := co
 		rand_buf: [16]u8
 		crypto.rand_bytes(rand_buf[:])
 
-		hex_bytes, hex_err := hex.encode(rand_buf[:], context.allocator)
+		hex_bytes, hex_err := hex.encode(rand_buf[:], arena_alloc)
 		if hex_err != nil {
-			delete(author, allocator)
 			return "", "", false, hex_err
 		}
 
-		candidate := fmt.aprintf("%s/%s%s", clean_covers_dir, string(hex_bytes), ext, allocator = allocator)
-		delete(hex_bytes)
+		candidate := fmt.aprintf("%s/%s%s", clean_covers_dir, string(hex_bytes), ext, allocator = arena_alloc)
 
 		if os.exists(candidate) {
-			delete(candidate, allocator)
 			continue
 		}
 
 		write_err := os.write_entire_file(candidate, cover_data)
 		if write_err != nil {
-			delete(candidate, allocator)
-			delete(author, allocator)
 			return "", "", false, write_err
 		}
 
-		return candidate, author, true, nil
+		out_cover := strings.clone(candidate, allocator)
+		out_author := strings.clone(author_tmp, allocator) if len(author_tmp) > 0 else ""
+		return out_cover, out_author, true, nil
 	}
 }
 
@@ -560,17 +551,13 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 		Cover_Pref,
 		"SELECT custom_cover_path, cover_volume_id FROM series WHERE id = ?1;",
 		series_id,
+		allocator = context.temp_allocator,
 	)
 	if pref_err != nil {
 		return pref_err
 	}
-	defer delete(pref.custom_cover_path)
 
 	chosen_cover := ""
-	chosen_cover_owned := false
-	defer if chosen_cover_owned {
-		delete(chosen_cover)
-	}
 
 	if has_pref && len(pref.custom_cover_path) > 0 && os.exists(pref.custom_cover_path) {
 		chosen_cover = pref.custom_cover_path
@@ -585,15 +572,14 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 				"SELECT cover_path FROM volumes WHERE id = ?1 AND series_id = ?2 AND cover_path != '';",
 				pref.cover_volume_id,
 				series_id,
+				allocator = context.temp_allocator,
 			)
 			if vc_err != nil {
 				return vc_err
 			}
 			if found_vc && len(vol_cover) > 0 {
 				chosen_cover = vol_cover
-				chosen_cover_owned = true
 			} else {
-				delete(vol_cover)
 				_ = sqlite3.exec(db, "UPDATE series SET cover_volume_id = 0 WHERE id = ?1;", series_id)
 			}
 		}
@@ -603,15 +589,13 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 				string,
 				"SELECT cover_path FROM volumes WHERE series_id = ?1 AND cover_path != '' ORDER BY sort_order DESC, id DESC LIMIT 1;",
 				series_id,
+				allocator = context.temp_allocator,
 			)
 			if q_err != nil {
 				return q_err
 			}
 			if found_cover {
 				chosen_cover = latest_cover
-				chosen_cover_owned = true
-			} else {
-				delete(latest_cover)
 			}
 		}
 	}
@@ -625,11 +609,11 @@ update_series_metadata :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> Scan_Err
 		string,
 		"SELECT author FROM volumes WHERE series_id = ?1 AND author != '' ORDER BY sort_order DESC, id DESC LIMIT 1;",
 		series_id,
+		allocator = context.temp_allocator,
 	)
 	if a_err != nil {
 		return a_err
 	}
-	defer delete(latest_author)
 
 	author_val := latest_author if found_author else ""
 	if u_err := sqlite3.exec(db, "UPDATE series SET author = ?1 WHERE id = ?2;", author_val, series_id); u_err != nil {
@@ -652,27 +636,30 @@ next_volume_sort_order :: proc(db: ^sqlite3.Sqlite3, series_id: i64) -> (i64, Sc
 	return max_order + 1, nil
 }
 
-index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epub_path: string, covers_dir: string, sort_order: i64 = 0) -> (added: bool, err: Scan_Error) {
+index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epub_path: string, covers_dir: string, scratch_alloc: mem.Allocator, sort_order: i64 = 0) -> (added: bool, err: Scan_Error) {
 	Existing_Row :: struct {
 		id:         i64,
 		cover_path: string,
 	}
-	existing, exists, q_err := sqlite3.query_one(db, Existing_Row, "SELECT id, cover_path FROM volumes WHERE epub_path = ?1;", epub_path)
+	existing, exists, q_err := sqlite3.query_one(
+		db,
+		Existing_Row,
+		"SELECT id, cover_path FROM volumes WHERE epub_path = ?1;",
+		epub_path,
+		allocator = scratch_alloc,
+	)
 	if q_err != nil {
 		return false, q_err
 	}
 	if exists {
-		defer delete(existing.cover_path)
 		if len(existing.cover_path) > 0 && os.exists(existing.cover_path) {
 			return false, nil
 		}
-		cover_path, author, ok, cov_err := extract_epub_info(epub_path, covers_dir)
+		cover_path, _, ok, cov_err := extract_epub_info(epub_path, covers_dir, scratch_alloc)
 		if cov_err != nil || !ok {
 			log.warnf("skipping cover refresh for %s: %v", epub_path, cov_err)
 			return false, nil
 		}
-		defer delete(cover_path)
-		defer delete(author)
 		if len(cover_path) > 0 {
 			if u_err := sqlite3.exec(db, "UPDATE volumes SET cover_path = ?1 WHERE id = ?2;", cover_path, existing.id); u_err != nil {
 				_ = os.remove(cover_path)
@@ -691,13 +678,11 @@ index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epu
 		order_val = next_ord
 	}
 
-	cover_path, author, ok, cov_err := extract_epub_info(epub_path, covers_dir)
+	cover_path, author, ok, cov_err := extract_epub_info(epub_path, covers_dir, scratch_alloc)
 	if cov_err != nil || !ok {
 		log.warnf("skipping %s: %v", epub_path, cov_err)
 		return false, nil
 	}
-	defer delete(cover_path)
-	defer delete(author)
 
 	ins_err := sqlite3.exec(
 		db,
@@ -719,18 +704,15 @@ index_volume :: proc(db: ^sqlite3.Sqlite3, series_id: i64, vol_name: string, epu
 	return true, nil
 }
 
-scan_series_dir :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, series_name: string, covers_dir: string) -> (added: int, err: Scan_Error) {
-	series_dir := fmt.aprintf("%s/%s", clean_lib_dir, series_name)
-	defer delete(series_dir)
+scan_series_dir :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, series_name: string, covers_dir: string, dir_alloc: mem.Allocator, vol_arena: ^mem.Dynamic_Arena) -> (added: int, err: Scan_Error) {
+	series_dir := fmt.aprintf("%s/%s", clean_lib_dir, series_name, allocator = dir_alloc)
 
-	entries, read_err := os.read_all_directory_by_path(series_dir, context.allocator)
+	entries, read_err := os.read_all_directory_by_path(series_dir, dir_alloc)
 	if read_err != nil {
 		return 0, read_err
 	}
-	defer os.file_info_slice_delete(entries, context.allocator)
 
-	epub_files := make([dynamic]string, context.allocator)
-	defer delete(epub_files)
+	epub_files := make([dynamic]string, dir_alloc)
 
 	for fi in entries {
 		if fi.type == .Regular && is_epub_file(fi.name) {
@@ -751,12 +733,13 @@ scan_series_dir :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, series_name
 		return 0, s_err
 	}
 
+	vol_alloc := mem.dynamic_arena_allocator(vol_arena)
 	series_added := 0
 	for filename in epub_files {
+		mem.dynamic_arena_reset(vol_arena)
 		vol_name := os.stem(filename)
-		epub_path := fmt.aprintf("%s/%s/%s", clean_lib_dir, series_name, filename)
-		was_added, vol_err := index_volume(db, series_id, vol_name, epub_path, covers_dir)
-		delete(epub_path)
+		epub_path := fmt.aprintf("%s/%s/%s", clean_lib_dir, series_name, filename, allocator = vol_alloc)
+		was_added, vol_err := index_volume(db, series_id, vol_name, epub_path, covers_dir, vol_alloc)
 		if vol_err != nil {
 			return series_added, vol_err
 		}
@@ -772,17 +755,19 @@ scan_series_dir :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, series_name
 	return series_added, nil
 }
 
-scan_standalone_epub :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, filename: string, covers_dir: string) -> (added: int, err: Scan_Error) {
+scan_standalone_epub :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, filename: string, covers_dir: string, vol_arena: ^mem.Dynamic_Arena) -> (added: int, err: Scan_Error) {
+	mem.dynamic_arena_reset(vol_arena)
+	vol_alloc := mem.dynamic_arena_allocator(vol_arena)
+
 	vol_name := os.stem(filename)
-	epub_path := fmt.aprintf("%s/%s", clean_lib_dir, filename)
-	defer delete(epub_path)
+	epub_path := fmt.aprintf("%s/%s", clean_lib_dir, filename, allocator = vol_alloc)
 
 	series_id, s_err := upsert_series(db, vol_name)
 	if s_err != nil {
 		return 0, s_err
 	}
 
-	was_added, vol_err := index_volume(db, series_id, vol_name, epub_path, covers_dir)
+	was_added, vol_err := index_volume(db, series_id, vol_name, epub_path, covers_dir, vol_alloc)
 	if vol_err != nil {
 		return 0, vol_err
 	}
@@ -794,40 +779,32 @@ scan_standalone_epub :: proc(db: ^sqlite3.Sqlite3, clean_lib_dir: string, filena
 	return 1 if was_added else 0, nil
 }
 
-destroy_found_epubs :: proc(found_epubs: ^map[string]struct{}) {
-	for path in found_epubs {
-		delete(path)
-	}
-	delete(found_epubs^)
-}
-
-collect_found_epubs :: proc(clean_lib_dir: string, entries: []os.File_Info) -> (found_epubs: map[string]struct{}, err: Scan_Error) {
-	found_epubs = make(map[string]struct{}, context.allocator)
+collect_found_epubs :: proc(clean_lib_dir: string, entries: []os.File_Info, scan_alloc: mem.Allocator, scratch_arena: ^mem.Dynamic_Arena) -> (found_epubs: map[string]struct{}, err: Scan_Error) {
+	found_epubs = make(map[string]struct{}, scan_alloc)
+	scratch_alloc := mem.dynamic_arena_allocator(scratch_arena)
 	for entry in entries {
 		if entry.type == .Directory {
-			series_dir := fmt.aprintf("%s/%s", clean_lib_dir, entry.name)
-			sub_entries, read_err := os.read_all_directory_by_path(series_dir, context.allocator)
-			delete(series_dir)
+			mem.dynamic_arena_reset(scratch_arena)
+			series_dir := fmt.aprintf("%s/%s", clean_lib_dir, entry.name, allocator = scratch_alloc)
+			sub_entries, read_err := os.read_all_directory_by_path(series_dir, scratch_alloc)
 			if read_err != nil {
-				destroy_found_epubs(&found_epubs)
 				return nil, read_err
 			}
 			for fi in sub_entries {
 				if fi.type == .Regular && is_epub_file(fi.name) {
-					epub_path := fmt.aprintf("%s/%s/%s", clean_lib_dir, entry.name, fi.name)
+					epub_path := fmt.aprintf("%s/%s/%s", clean_lib_dir, entry.name, fi.name, allocator = scan_alloc)
 					found_epubs[epub_path] = {}
 				}
 			}
-			os.file_info_slice_delete(sub_entries, context.allocator)
 		} else if entry.type == .Regular && is_epub_file(entry.name) {
-			epub_path := fmt.aprintf("%s/%s", clean_lib_dir, entry.name)
+			epub_path := fmt.aprintf("%s/%s", clean_lib_dir, entry.name, allocator = scan_alloc)
 			found_epubs[epub_path] = {}
 		}
 	}
 	return found_epubs, nil
 }
 
-prune_removed_volumes :: proc(db: ^sqlite3.Sqlite3, found_epubs: map[string]struct{}) -> Scan_Error {
+prune_removed_volumes :: proc(db: ^sqlite3.Sqlite3, found_epubs: map[string]struct{}, scratch_alloc: mem.Allocator) -> Scan_Error {
 	Existing_Volume :: struct {
 		id:         i64,
 		epub_path:  string,
@@ -838,16 +815,10 @@ prune_removed_volumes :: proc(db: ^sqlite3.Sqlite3, found_epubs: map[string]stru
 		db,
 		Existing_Volume,
 		"SELECT id, epub_path, cover_path FROM volumes;",
+		allocator = scratch_alloc,
 	)
 	if q_err != nil {
 		return q_err
-	}
-	defer {
-		for v in existing_vols {
-			delete(v.epub_path)
-			delete(v.cover_path)
-		}
-		delete(existing_vols)
 	}
 
 	for v in existing_vols {
@@ -876,20 +847,33 @@ scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir 
 		return 0, mk_err
 	}
 
+	scan_arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&scan_arena)
+	defer mem.dynamic_arena_destroy(&scan_arena)
+	scan_alloc := mem.dynamic_arena_allocator(&scan_arena)
+
+	scratch_arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&scratch_arena)
+	defer mem.dynamic_arena_destroy(&scratch_arena)
+	scratch_alloc := mem.dynamic_arena_allocator(&scratch_arena)
+
+	vol_arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&vol_arena)
+	defer mem.dynamic_arena_destroy(&vol_arena)
+
 	clean_lib_dir := strings.trim_right(library_dir, "/\\")
-	entries, read_err := os.read_all_directory_by_path(library_dir, context.allocator)
+	entries, read_err := os.read_all_directory_by_path(library_dir, scan_alloc)
 	if read_err != nil {
 		return 0, read_err
 	}
-	defer os.file_info_slice_delete(entries, context.allocator)
 
-	found_epubs, collect_err := collect_found_epubs(clean_lib_dir, entries)
+	found_epubs, collect_err := collect_found_epubs(clean_lib_dir, entries, scan_alloc, &scratch_arena)
 	if collect_err != nil {
 		return 0, collect_err
 	}
-	defer destroy_found_epubs(&found_epubs)
 
-	if prune_err := prune_removed_volumes(db, found_epubs); prune_err != nil {
+	mem.dynamic_arena_reset(&scratch_arena)
+	if prune_err := prune_removed_volumes(db, found_epubs, scratch_alloc); prune_err != nil {
 		return 0, prune_err
 	}
 
@@ -900,13 +884,14 @@ scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir 
 	total_added := 0
 	for entry in entries {
 		if entry.type == .Directory {
-			n, s_err := scan_series_dir(db, clean_lib_dir, entry.name, covers_dir)
+			mem.dynamic_arena_reset(&scratch_arena)
+			n, s_err := scan_series_dir(db, clean_lib_dir, entry.name, covers_dir, scratch_alloc, &vol_arena)
 			total_added += n
 			if s_err != nil {
 				return total_added, s_err
 			}
 		} else if entry.type == .Regular && is_epub_file(entry.name) {
-			n, s_err := scan_standalone_epub(db, clean_lib_dir, entry.name, covers_dir)
+			n, s_err := scan_standalone_epub(db, clean_lib_dir, entry.name, covers_dir, &vol_arena)
 			total_added += n
 			if s_err != nil {
 				return total_added, s_err
@@ -914,19 +899,15 @@ scan_library :: proc(db: ^sqlite3.Sqlite3, library_dir := "library", covers_dir 
 		}
 	}
 
+	mem.dynamic_arena_reset(&scratch_arena)
 	orphan_covers, oc_err := sqlite3.query_all(
 		db,
 		string,
 		"SELECT custom_cover_path FROM series WHERE custom_cover_path != '' AND NOT EXISTS (SELECT 1 FROM volumes WHERE volumes.series_id = series.id);",
+		allocator = scratch_alloc,
 	)
 	if oc_err != nil {
 		return total_added, oc_err
-	}
-	defer {
-		for p in orphan_covers {
-			delete(p)
-		}
-		delete(orphan_covers)
 	}
 
 	if clean_err := sqlite3.exec(

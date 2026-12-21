@@ -3,6 +3,7 @@ package main
 import "core:crypto"
 import "core:encoding/hex"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -91,15 +92,9 @@ list_epub_images :: proc(epub_path: string, allocator := context.allocator) -> (
 	}
 	defer epub.close(&book)
 
-	archive_paths, list_err := epub.list_archive_paths(&book, context.allocator)
+	archive_paths, list_err := epub.list_archive_paths(&book, context.temp_allocator)
 	if list_err != nil {
 		return nil, list_err
-	}
-	defer {
-		for p in archive_paths {
-			delete(p)
-		}
-		delete(archive_paths)
 	}
 
 	archive_set := make(map[string]bool, context.temp_allocator)
@@ -251,24 +246,21 @@ write_cover_bytes_to_dir :: proc(
 		rand_buf: [16]u8
 		crypto.rand_bytes(rand_buf[:])
 
-		hex_bytes, hex_err := hex.encode(rand_buf[:], context.allocator)
+		hex_bytes, hex_err := hex.encode(rand_buf[:], context.temp_allocator)
 		if hex_err != nil {
 			return "", hex_err
 		}
 
-		candidate := fmt.aprintf("%s/%s%s", clean_dir, string(hex_bytes), ext, allocator = allocator)
-		delete(hex_bytes)
+		candidate := fmt.tprintf("%s/%s%s", clean_dir, string(hex_bytes), ext)
 
 		if os.exists(candidate) {
-			delete(candidate, allocator)
 			continue
 		}
 
 		if write_err := os.write_entire_file(candidate, data); write_err != nil {
-			delete(candidate, allocator)
 			return "", write_err
 		}
-		return candidate, nil
+		return strings.clone(candidate, allocator), nil
 	}
 }
 
@@ -278,15 +270,18 @@ extract_epub_image_to_covers_dir :: proc(
 	covers_dir: string,
 	allocator := context.allocator,
 ) -> (final_path: string, found: bool, err: Scan_Error) {
-	data, media_type, ok, read_err := read_epub_image_bytes(epub_path, image_path, context.allocator)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
+
+	data, media_type, ok, read_err := read_epub_image_bytes(epub_path, image_path, arena_alloc)
 	if read_err != nil {
 		return "", false, read_err
 	}
 	if !ok {
 		return "", false, nil
 	}
-	defer delete(data)
-	defer delete(media_type)
 
 	out_path, w_err := write_cover_bytes_to_dir(covers_dir, data, media_type, image_path, allocator)
 	if w_err != nil {

@@ -128,17 +128,15 @@ hash_password_with_params :: proc(password: string, params: argon2id.Parameters,
 		return "", derive_err
 	}
 
-	salt_hex, salt_err := hex.encode(salt[:], context.allocator)
+	salt_hex, salt_err := hex.encode(salt[:], context.temp_allocator)
 	if salt_err != nil {
 		return "", salt_err
 	}
-	defer delete(salt_hex)
 
-	tag_hex, tag_err := hex.encode(tag[:], context.allocator)
+	tag_hex, tag_err := hex.encode(tag[:], context.temp_allocator)
 	if tag_err != nil {
 		return "", tag_err
 	}
-	defer delete(tag_hex)
 
 	encoded := fmt.aprintf(
 		"argon2id$%d$%d$%d$%s$%s",
@@ -186,27 +184,24 @@ verify_password :: proc(password: string, stored_hash: string) -> bool {
 		return false
 	}
 
-	salt, salt_err := hex.decode(transmute([]byte)parts[4], context.allocator)
+	salt, salt_err := hex.decode(transmute([]byte)parts[4], context.temp_allocator)
 	if salt_err != nil {
 		return false
 	}
-	defer delete(salt)
 
-	expected_tag, tag_err := hex.decode(transmute([]byte)parts[5], context.allocator)
+	expected_tag, tag_err := hex.decode(transmute([]byte)parts[5], context.temp_allocator)
 	if tag_err != nil {
 		return false
 	}
-	defer delete(expected_tag)
 
 	if len(expected_tag) < 4 {
 		return false
 	}
 
-	derived, make_err := make([]byte, len(expected_tag), context.allocator)
+	derived, make_err := make([]byte, len(expected_tag), context.temp_allocator)
 	if make_err != nil {
 		return false
 	}
-	defer delete(derived)
 
 	params := argon2id.Parameters{
 		memory_size = u32(m_val),

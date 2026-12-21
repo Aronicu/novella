@@ -129,17 +129,13 @@ ensure_dir_all :: proc(path: string) -> os.Error {
 		return .Invalid_Path
 	}
 
-	clean, clean_err := filepath.clean(path, context.allocator)
-	defer if clean_err == nil {
-		delete(clean)
-	}
+	clean, clean_err := filepath.clean(path, context.temp_allocator)
 	target := clean if clean_err == nil else path
 	if os.is_dir(target) {
 		return nil
 	}
 
-	missing := make([dynamic]string)
-	defer delete(missing)
+	missing := make([dynamic]string, context.temp_allocator)
 
 	cur := target
 	for len(cur) > 0 && cur != "." {

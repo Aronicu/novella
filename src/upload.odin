@@ -9,6 +9,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:io"
 import "core:log"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -335,19 +336,15 @@ destroy_upload_session :: proc(sess: ^Upload_Session, allocator := context.alloc
 }
 
 save_upload_session :: proc(staging_root: string, sess: ^Upload_Session) -> Upload_Error {
-	sess_dir := upload_session_dir(staging_root, sess.id)
-	defer delete(sess_dir)
+	sess_dir := upload_session_dir(staging_root, sess.id, context.temp_allocator)
 
-	data, m_err := json.marshal(sess^, allocator = context.allocator)
+	data, m_err := json.marshal(sess^, allocator = context.temp_allocator)
 	if m_err != nil {
 		return m_err
 	}
-	defer delete(data)
 
-	meta_path := fmt.aprintf("%s/meta.json", sess_dir)
-	defer delete(meta_path)
-	tmp_path := fmt.aprintf("%s/meta.json.tmp", sess_dir)
-	defer delete(tmp_path)
+	meta_path := fmt.tprintf("%s/meta.json", sess_dir)
+	tmp_path := fmt.tprintf("%s/meta.json.tmp", sess_dir)
 
 	if w_err := os.write_entire_file(tmp_path, data); w_err != nil {
 		return w_err
@@ -366,21 +363,18 @@ load_upload_session :: proc(staging_root: string, upload_id: string, allocator :
 	if !is_valid_hex_id(upload_id) {
 		return {}, false, nil
 	}
-	sess_dir := upload_session_dir(staging_root, upload_id)
-	defer delete(sess_dir)
 
-	meta_path := fmt.aprintf("%s/meta.json", sess_dir)
-	defer delete(meta_path)
+	sess_dir := upload_session_dir(staging_root, upload_id, context.temp_allocator)
+	meta_path := fmt.tprintf("%s/meta.json", sess_dir)
 
 	if !os.exists(meta_path) {
 		return {}, false, nil
 	}
 
-	data, r_err := os.read_entire_file_from_path(meta_path, context.allocator)
+	data, r_err := os.read_entire_file_from_path(meta_path, context.temp_allocator)
 	if r_err != nil {
 		return {}, false, r_err
 	}
-	defer delete(data)
 
 	if u_err := json.unmarshal(data, &sess, allocator = allocator); u_err != nil {
 		return {}, false, u_err
@@ -393,30 +387,25 @@ create_upload_session :: proc(staging_root: string, series_id: i64 = 0, allocato
 		return {}, mk_err
 	}
 
-	id, id_err := generate_hex_id(allocator)
+	id_tmp, id_err := generate_hex_id(context.temp_allocator)
 	if id_err != nil {
 		return {}, id_err
 	}
 
-	sess_dir := upload_session_dir(staging_root, id)
-	defer delete(sess_dir)
-	files_dir := fmt.aprintf("%s/files", sess_dir)
-	defer delete(files_dir)
-	covers_dir := fmt.aprintf("%s/covers", sess_dir)
-	defer delete(covers_dir)
+	sess_dir := upload_session_dir(staging_root, id_tmp, context.temp_allocator)
+	files_dir := fmt.tprintf("%s/files", sess_dir)
+	covers_dir := fmt.tprintf("%s/covers", sess_dir)
 
 	if mk_err := ensure_dir_all(files_dir); mk_err != nil {
-		delete(id, allocator)
 		return {}, mk_err
 	}
 	if mk_err := ensure_dir_all(covers_dir); mk_err != nil {
-		delete(id, allocator)
 		_ = os.remove_all(sess_dir)
 		return {}, mk_err
 	}
 
 	sess = Upload_Session{
-		id          = id,
+		id          = strings.clone(id_tmp, allocator),
 		series_id   = series_id,
 		series_name = strings.clone("", allocator),
 		is_private  = true,
@@ -447,11 +436,21 @@ cleanup_stale_uploads :: proc(staging_root: string, max_age_secs: i64 = STALE_UP
 	if !os.exists(staging_root) {
 		return
 	}
-	entries, err := os.read_all_directory_by_path(staging_root, context.allocator)
+
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
+
+	entries, err := os.read_all_directory_by_path(staging_root, arena_alloc)
 	if err != nil {
 		return
 	}
-	defer os.file_info_slice_delete(entries, context.allocator)
+
+	iter_arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&iter_arena)
+	defer mem.dynamic_arena_destroy(&iter_arena)
+	iter_alloc := mem.dynamic_arena_allocator(&iter_arena)
 
 	now_secs := time.to_unix_seconds(time.now())
 	for fi in entries {
@@ -461,13 +460,13 @@ cleanup_stale_uploads :: proc(staging_root: string, max_age_secs: i64 = STALE_UP
 		if !is_valid_hex_id(fi.name) {
 			continue
 		}
+		mem.dynamic_arena_reset(&iter_arena)
 		created_at := time.to_unix_seconds(fi.modification_time)
-		sess, found, load_err := load_upload_session(staging_root, fi.name)
+		sess, found, load_err := load_upload_session(staging_root, fi.name, iter_alloc)
 		if load_err == nil && found {
 			if sess.created_at > 0 {
 				created_at = sess.created_at
 			}
-			destroy_upload_session(&sess)
 		}
 		if now_secs - created_at >= max_age_secs {
 			delete_upload_session(staging_root, fi.name)
@@ -561,55 +560,72 @@ Extract_Worker_State :: struct {
 	next_idx: int,
 }
 
+Extract_Worker_Arg :: struct {
+	state:        ^Extract_Worker_State,
+	result_arena: ^mem.Dynamic_Arena,
+}
+
 extract_worker_proc :: proc(raw: rawptr) {
-	state := (^Extract_Worker_State)(raw)
-	job_alloc := runtime.heap_allocator()
+	arg := (^Extract_Worker_Arg)(raw)
+	state := arg.state
+	result_alloc := mem.dynamic_arena_allocator(arg.result_arena)
+
+	job_scratch: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&job_scratch)
+	defer mem.dynamic_arena_destroy(&job_scratch)
+	scratch_alloc := mem.dynamic_arena_allocator(&job_scratch)
+
 	for {
 		idx := sync.atomic_add(&state.next_idx, 1)
 		if idx >= len(state.jobs) {
 			return
 		}
+		mem.dynamic_arena_reset(&job_scratch)
 		job := &state.jobs[idx]
-		cover_path, author, ok, err := extract_epub_info(job.epub_path, job.covers_dir, job_alloc)
+		cover_path, author, ok, err := extract_epub_info(job.epub_path, job.covers_dir, scratch_alloc)
 		if err != nil || !ok {
-			delete(cover_path, job_alloc)
-			delete(author, job_alloc)
 			job.ok = false
+			free_all(context.temp_allocator)
 			continue
 		}
-		job.author = author
+		if len(author) > 0 {
+			job.author = strings.clone(author, result_alloc)
+		}
 		if len(cover_path) > 0 {
-			job.cover_file = strings.clone(os.base(cover_path), job_alloc)
-			delete(cover_path, job_alloc)
+			job.cover_file = strings.clone(os.base(cover_path), result_alloc)
 		}
 		job.ok = true
 		free_all(context.temp_allocator)
 	}
 }
 
-run_parallel_epub_extract :: proc(jobs: []Extract_Job) {
-	if len(jobs) == 0 {
+run_parallel_epub_extract :: proc(jobs: []Extract_Job, worker_arenas: []mem.Dynamic_Arena, scratch_alloc: mem.Allocator) {
+	if len(jobs) == 0 || len(worker_arenas) == 0 {
 		return
 	}
-	if len(jobs) == 1 {
+	if len(jobs) == 1 || len(worker_arenas) == 1 {
 		state := Extract_Worker_State{jobs = jobs, next_idx = 0}
-		extract_worker_proc(&state)
+		arg := Extract_Worker_Arg{state = &state, result_arena = &worker_arenas[0]}
+		extract_worker_proc(&arg)
 		return
 	}
 
-	cpu_count := os.get_processor_core_count()
-	worker_count := min(len(jobs), max(1, min(8, cpu_count)))
+	worker_count := min(len(jobs), len(worker_arenas))
 
 	state := Extract_Worker_State{
 		jobs     = jobs,
 		next_idx = 0,
 	}
 
-	workers := make([]^thread.Thread, worker_count)
-	defer delete(workers)
+	args := make([]Extract_Worker_Arg, worker_count, scratch_alloc)
+	workers := make([]^thread.Thread, worker_count, scratch_alloc)
 
 	for i := 0; i < worker_count; i += 1 {
-		workers[i] = thread.create_and_start_with_data(&state, extract_worker_proc)
+		args[i] = Extract_Worker_Arg{
+			state        = &state,
+			result_arena = &worker_arenas[i],
+		}
+		workers[i] = thread.create_and_start_with_data(&args[i], extract_worker_proc)
 	}
 	for i := 0; i < worker_count; i += 1 {
 		if workers[i] != nil {
@@ -645,29 +661,22 @@ stage_single_epub_file :: proc(
 	file_size: i64,
 	allocator := context.allocator,
 ) -> (vol: Staged_Volume, ok: bool, err: Upload_Error) {
-	sess_dir := upload_session_dir(staging_root, upload_id)
-	defer delete(sess_dir)
-	covers_dir := fmt.aprintf("%s/covers", sess_dir)
-	defer delete(covers_dir)
+	sess_dir := upload_session_dir(staging_root, upload_id, context.temp_allocator)
+	covers_dir := fmt.tprintf("%s/covers", sess_dir)
 
-	vol_id, id_err := generate_hex_id(allocator)
+	vol_id_tmp, id_err := generate_hex_id(context.temp_allocator)
 	if id_err != nil {
 		return {}, false, id_err
 	}
 
-	final_epub_path := fmt.aprintf("%s/files/%s.epub", sess_dir, vol_id)
-	defer delete(final_epub_path)
+	final_epub_path := fmt.tprintf("%s/files/%s.epub", sess_dir, vol_id_tmp)
 
 	if mv_err := move_file_fast(temp_file_path, final_epub_path); mv_err != nil {
-		delete(vol_id, allocator)
 		return {}, false, mv_err
 	}
 
-	cover_path, author, info_ok, info_err := extract_epub_info(final_epub_path, covers_dir, allocator)
+	cover_path, author_tmp, info_ok, info_err := extract_epub_info(final_epub_path, covers_dir, context.temp_allocator)
 	if info_err != nil || !info_ok {
-		delete(cover_path, allocator)
-		delete(author, allocator)
-		delete(vol_id, allocator)
 		_ = os.remove(final_epub_path)
 		return {}, false, nil
 	}
@@ -675,15 +684,14 @@ stage_single_epub_file :: proc(
 	cover_file := ""
 	if len(cover_path) > 0 {
 		cover_file = strings.clone(os.base(cover_path), allocator)
-		delete(cover_path, allocator)
 	}
 
 	base_name := os.base(orig_filename)
 	vol = Staged_Volume{
-		id           = vol_id,
+		id           = strings.clone(vol_id_tmp, allocator),
 		filename     = strings.clone(base_name, allocator),
 		display_name = strings.clone(os.stem(base_name), allocator),
-		author       = author,
+		author       = strings.clone(author_tmp, allocator) if len(author_tmp) > 0 else "",
 		cover_file   = cover_file,
 		size         = file_size,
 	}
@@ -696,30 +704,21 @@ stage_zip_file :: proc(
 	temp_zip_path: string,
 	allocator := context.allocator,
 ) -> (vols: []Staged_Volume, skipped: int, err: Upload_Error) {
-	sess_dir := upload_session_dir(staging_root, upload_id)
-	defer delete(sess_dir)
-	covers_dir := fmt.aprintf("%s/covers", sess_dir)
-	defer delete(covers_dir)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
 
-	a, open_err := archive.open_from_path(temp_zip_path, allocator = context.allocator)
+	sess_dir := upload_session_dir(staging_root, upload_id, arena_alloc)
+	covers_dir := fmt.aprintf("%s/covers", sess_dir, allocator = arena_alloc)
+
+	a, open_err := archive.open_from_path(temp_zip_path, allocator = arena_alloc)
 	if open_err != nil {
 		return nil, 0, open_err
 	}
 	defer archive.close(&a)
 
-	jobs := make([dynamic]Extract_Job, context.allocator)
-	defer {
-		job_alloc := runtime.heap_allocator()
-		for j in jobs {
-			delete(j.id)
-			delete(j.filename)
-			delete(j.display_name)
-			delete(j.epub_path)
-			delete(j.author, job_alloc)
-			delete(j.cover_file, job_alloc)
-		}
-		delete(jobs)
-	}
+	jobs := make([dynamic]Extract_Job, arena_alloc)
 
 	it := archive.iterator_create(&a)
 	defer archive.iterator_destroy(&it)
@@ -732,16 +731,14 @@ stage_zip_file :: proc(
 			continue
 		}
 
-		vol_id, id_err := generate_hex_id(context.allocator)
+		vol_id, id_err := generate_hex_id(arena_alloc)
 		if id_err != nil {
 			return nil, skipped, id_err
 		}
 
-		out_path := fmt.aprintf("%s/files/%s.epub", sess_dir, vol_id)
+		out_path := fmt.aprintf("%s/files/%s.epub", sess_dir, vol_id, allocator = arena_alloc)
 		out_f, f_err := os.open(out_path, os.O_WRONLY | os.O_CREATE | os.O_TRUNC)
 		if f_err != nil {
-			delete(vol_id)
-			delete(out_path)
 			return nil, skipped, f_err
 		}
 
@@ -749,8 +746,6 @@ stage_zip_file :: proc(
 		close_err := os.close(out_f)
 		if ext_err != nil || close_err != nil {
 			_ = os.remove(out_path)
-			delete(vol_id)
-			delete(out_path)
 			skipped += 1
 			continue
 		}
@@ -763,8 +758,8 @@ stage_zip_file :: proc(
 		base_name := os.base(fi.path)
 		append(&jobs, Extract_Job{
 			id           = vol_id,
-			filename     = strings.clone(base_name),
-			display_name = strings.clone(os.stem(base_name)),
+			filename     = strings.clone(base_name, arena_alloc),
+			display_name = strings.clone(os.stem(base_name), arena_alloc),
 			epub_path    = out_path,
 			covers_dir   = covers_dir,
 			size         = size,
@@ -776,7 +771,20 @@ stage_zip_file :: proc(
 		return nil, skipped, it_err
 	}
 
-	run_parallel_epub_extract(jobs[:])
+	cpu_count := os.get_processor_core_count()
+	worker_count := min(len(jobs), max(1, min(8, cpu_count)))
+	worker_arenas := make([]mem.Dynamic_Arena, worker_count, arena_alloc)
+	worker_backing := runtime.heap_allocator()
+	for i := 0; i < worker_count; i += 1 {
+		mem.dynamic_arena_init(&worker_arenas[i], block_allocator = worker_backing, array_allocator = worker_backing)
+	}
+	defer {
+		for i := 0; i < worker_count; i += 1 {
+			mem.dynamic_arena_destroy(&worker_arenas[i])
+		}
+	}
+
+	run_parallel_epub_extract(jobs[:], worker_arenas, arena_alloc)
 
 	out := make([dynamic]Staged_Volume, allocator)
 	for j in jobs {
@@ -810,11 +818,15 @@ stage_custom_cover_file :: proc(
 	content_type: string,
 	allocator := context.allocator,
 ) -> (cover_file: string, ok: bool, err: Upload_Error) {
-	data, r_err := os.read_entire_file_from_path(temp_file_path, context.allocator)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
+
+	data, r_err := os.read_entire_file_from_path(temp_file_path, arena_alloc)
 	if r_err != nil {
 		return "", false, r_err
 	}
-	defer delete(data)
 
 	if len(data) == 0 {
 		return "", false, nil
@@ -840,18 +852,39 @@ stage_custom_cover_file :: proc(
 		return "", false, id_err
 	}
 
-	sess_dir := upload_session_dir(staging_root, upload_id)
-	defer delete(sess_dir)
-
-	cover_name := fmt.aprintf("%s%s", hex_id, ext, allocator = allocator)
-	dst_path := fmt.aprintf("%s/covers/%s", sess_dir, cover_name)
-	defer delete(dst_path)
+	sess_dir := upload_session_dir(staging_root, upload_id, arena_alloc)
+	cover_name := fmt.aprintf("%s%s", hex_id, ext, allocator = arena_alloc)
+	dst_path := fmt.aprintf("%s/covers/%s", sess_dir, cover_name, allocator = arena_alloc)
 
 	if mv_err := move_file_fast(temp_file_path, dst_path); mv_err != nil {
-		delete(cover_name, allocator)
 		return "", false, mv_err
 	}
-	return cover_name, true, nil
+	return strings.clone(cover_name, allocator), true, nil
+}
+
+clone_upload_session :: proc(src: Upload_Session, allocator := context.allocator) -> Upload_Session {
+	vols := make([]Staged_Volume, len(src.volumes), allocator)
+	for v, i in src.volumes {
+		vols[i] = Staged_Volume{
+			id           = strings.clone(v.id, allocator),
+			filename     = strings.clone(v.filename, allocator),
+			display_name = strings.clone(v.display_name, allocator),
+			author       = strings.clone(v.author, allocator),
+			cover_file   = strings.clone(v.cover_file, allocator),
+			size         = v.size,
+		}
+	}
+	return Upload_Session{
+		id                = strings.clone(src.id, allocator),
+		series_id         = src.series_id,
+		series_name       = strings.clone(src.series_name, allocator),
+		is_private        = src.is_private,
+		cover_mode        = strings.clone(src.cover_mode, allocator),
+		cover_ref         = strings.clone(src.cover_ref, allocator),
+		custom_cover_file = strings.clone(src.custom_cover_file, allocator),
+		created_at        = src.created_at,
+		volumes           = vols,
+	}
 }
 
 merge_staged_volumes_into_session :: proc(
@@ -859,25 +892,25 @@ merge_staged_volumes_into_session :: proc(
 	upload_id: string,
 	new_vols: []Staged_Volume,
 	suggested_series_name: string = "",
+	allocator := context.allocator,
 ) -> (sess: Upload_Session, found: bool, err: Upload_Error) {
-	s, s_found, l_err := load_upload_session(staging_root, upload_id)
+	s, s_found, l_err := load_upload_session(staging_root, upload_id, context.temp_allocator)
 	if l_err != nil || !s_found {
 		return {}, s_found, l_err
 	}
 
-	combined := make([dynamic]Staged_Volume, context.allocator)
+	combined := make([dynamic]Staged_Volume, 0, len(s.volumes) + len(new_vols), context.temp_allocator)
 	for v in s.volumes {
 		append(&combined, v)
 	}
-	delete(s.volumes)
 
 	for nv in new_vols {
 		append(&combined, Staged_Volume{
-			id           = strings.clone(nv.id),
-			filename     = strings.clone(nv.filename),
-			display_name = strings.clone(nv.display_name),
-			author       = strings.clone(nv.author),
-			cover_file   = strings.clone(nv.cover_file),
+			id           = strings.clone(nv.id, context.temp_allocator),
+			filename     = strings.clone(nv.filename, context.temp_allocator),
+			display_name = strings.clone(nv.display_name, context.temp_allocator),
+			author       = strings.clone(nv.author, context.temp_allocator),
+			cover_file   = strings.clone(nv.cover_file, context.temp_allocator),
 			size         = nv.size,
 		})
 	}
@@ -891,19 +924,16 @@ merge_staged_volumes_into_session :: proc(
 
 	if len(s.series_name) == 0 && s.series_id == 0 {
 		if len(suggested_series_name) > 0 {
-			delete(s.series_name)
-			s.series_name = strings.clone(suggested_series_name)
+			s.series_name = strings.clone(suggested_series_name, context.temp_allocator)
 		} else if len(s.volumes) > 0 {
-			delete(s.series_name)
-			s.series_name = infer_series_name_from_volumes(s.volumes)
+			s.series_name = infer_series_name_from_volumes(s.volumes, context.temp_allocator)
 		}
 	}
 
 	if save_err := save_upload_session(staging_root, &s); save_err != nil {
-		destroy_upload_session(&s)
 		return {}, true, save_err
 	}
-	return s, true, nil
+	return clone_upload_session(s, allocator), true, nil
 }
 
 remove_staged_volume_from_session :: proc(
@@ -914,16 +944,15 @@ remove_staged_volume_from_session :: proc(
 	if !is_valid_hex_id(vol_id) {
 		return false, false, nil
 	}
-	s, s_found, l_err := load_upload_session(staging_root, upload_id)
+
+	s, s_found, l_err := load_upload_session(staging_root, upload_id, context.temp_allocator)
 	if l_err != nil || !s_found {
 		return false, s_found, l_err
 	}
-	defer destroy_upload_session(&s)
 
-	sess_dir := upload_session_dir(staging_root, upload_id)
-	defer delete(sess_dir)
+	sess_dir := upload_session_dir(staging_root, upload_id, context.temp_allocator)
 
-	kept := make([dynamic]Staged_Volume, context.allocator)
+	kept := make([dynamic]Staged_Volume, context.temp_allocator)
 	for v in s.volumes {
 		if v.id == vol_id {
 			removed = true
@@ -933,20 +962,16 @@ remove_staged_volume_from_session :: proc(
 				cov_path := fmt.tprintf("%s/covers/%s", sess_dir, v.cover_file)
 				_ = os.remove(cov_path)
 			}
-			destroy_staged_volume(v)
 			continue
 		}
 		append(&kept, v)
 	}
-	delete(s.volumes)
 	s.volumes = kept[:]
 
 	if removed {
 		if s.cover_mode == "volume" && s.cover_ref == vol_id {
-			delete(s.cover_mode)
-			delete(s.cover_ref)
-			s.cover_mode = strings.clone("latest")
-			s.cover_ref = strings.clone("")
+			s.cover_mode = "latest"
+			s.cover_ref = ""
 		}
 		if save_err := save_upload_session(staging_root, &s); save_err != nil {
 			return false, true, save_err
@@ -960,25 +985,20 @@ set_session_custom_cover :: proc(
 	upload_id: string,
 	cover_file: string,
 ) -> (found: bool, err: Upload_Error) {
-	s, s_found, l_err := load_upload_session(staging_root, upload_id)
+	s, s_found, l_err := load_upload_session(staging_root, upload_id, context.temp_allocator)
 	if l_err != nil || !s_found {
 		return s_found, l_err
 	}
-	defer destroy_upload_session(&s)
 
 	if len(s.custom_cover_file) > 0 && s.custom_cover_file != cover_file {
-		sess_dir := upload_session_dir(staging_root, upload_id)
+		sess_dir := upload_session_dir(staging_root, upload_id, context.temp_allocator)
 		old_path := fmt.tprintf("%s/covers/%s", sess_dir, s.custom_cover_file)
 		_ = os.remove(old_path)
-		delete(sess_dir)
 	}
 
-	delete(s.custom_cover_file)
-	delete(s.cover_mode)
-	delete(s.cover_ref)
-	s.custom_cover_file = strings.clone(cover_file)
-	s.cover_mode = strings.clone("custom")
-	s.cover_ref = strings.clone("")
+	s.custom_cover_file = cover_file
+	s.cover_mode = "custom"
+	s.cover_ref = ""
 
 	if save_err := save_upload_session(staging_root, &s); save_err != nil {
 		return true, save_err
@@ -1018,17 +1038,16 @@ move_staged_cover_to_covers_dir :: proc(
 	}
 	clean_covers := strings.trim_right(covers_dir, "/\\")
 	ext := os.ext(cover_file)
-	candidate := fmt.aprintf("%s/%s", clean_covers, cover_file, allocator = allocator)
+
+	candidate := fmt.tprintf("%s/%s", clean_covers, cover_file)
 	for os.exists(candidate) {
-		delete(candidate, allocator)
 		hex_id, _ := generate_hex_id(context.temp_allocator)
-		candidate = fmt.aprintf("%s/%s%s", clean_covers, hex_id, ext, allocator = allocator)
+		candidate = fmt.tprintf("%s/%s%s", clean_covers, hex_id, ext)
 	}
 	if mv_err := move_file_fast(src, candidate); mv_err != nil {
-		delete(candidate, allocator)
 		return "", mv_err
 	}
-	return candidate, nil
+	return strings.clone(candidate, allocator), nil
 }
 
 Publish_Result :: struct {
@@ -1046,14 +1065,18 @@ publish_upload_session :: proc(
 	input: Publish_Upload_Input,
 	allocator := context.allocator,
 ) -> (res: Publish_Result, err: Upload_Error) {
-	sess, found, load_err := load_upload_session(staging_root, upload_id)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
+
+	sess, found, load_err := load_upload_session(staging_root, upload_id, arena_alloc)
 	if load_err != nil {
 		return {}, load_err
 	}
 	if !found {
 		return {error_msg = strings.clone("Upload session not found.", allocator)}, nil
 	}
-	defer destroy_upload_session(&sess)
 
 	series_name := strings.trim_space(input.series_name)
 	if len(series_name) == 0 {
@@ -1088,18 +1111,14 @@ publish_upload_session :: proc(
 	}
 
 	clean_lib := strings.trim_right(library_dir, "/\\")
-	dir_name := unique_dir_name(clean_lib, series_name)
-	defer delete(dir_name)
-
-	series_dir := fmt.aprintf("%s/%s", clean_lib, dir_name)
-	defer delete(series_dir)
+	dir_name := unique_dir_name(clean_lib, series_name, arena_alloc)
+	series_dir := fmt.aprintf("%s/%s", clean_lib, dir_name, allocator = arena_alloc)
 
 	if mk_err := ensure_dir_all(series_dir); mk_err != nil {
 		return {}, mk_err
 	}
 
-	sess_dir := upload_session_dir(staging_root, upload_id)
-	defer delete(sess_dir)
+	sess_dir := upload_session_dir(staging_root, upload_id, arena_alloc)
 
 	Moved_Vol :: struct {
 		staged_id:  string,
@@ -1110,18 +1129,8 @@ publish_upload_session :: proc(
 		sort_order: i64,
 	}
 
-	moved_vols := make([dynamic]Moved_Vol, context.allocator)
-	defer {
-		for mv in moved_vols {
-			delete(mv.name)
-			delete(mv.epub_path)
-			delete(mv.cover_path)
-		}
-		delete(moved_vols)
-	}
-
+	moved_vols := make([dynamic]Moved_Vol, arena_alloc)
 	custom_cover_final := ""
-	defer delete(custom_cover_final)
 
 	rollback_files := true
 	defer if rollback_files {
@@ -1143,10 +1152,9 @@ publish_upload_session :: proc(
 		sv := staged_map[item.id]
 		src_epub := fmt.tprintf("%s/files/%s.epub", sess_dir, sv.id)
 		final_fname := unique_epub_filename(series_dir, sv.filename, context.temp_allocator)
-		dst_epub := fmt.aprintf("%s/%s", series_dir, final_fname)
+		dst_epub := fmt.aprintf("%s/%s", series_dir, final_fname, allocator = arena_alloc)
 
 		if mv_err := move_file_fast(src_epub, dst_epub); mv_err != nil {
-			delete(dst_epub)
 			return {}, mv_err
 		}
 
@@ -1157,23 +1165,20 @@ publish_upload_session :: proc(
 
 		dst_cover := ""
 		if item.cover_mode == "epub_image" && len(item.cover_image_path) > 0 {
-			extracted, found_img, ex_err := extract_epub_image_to_covers_dir(dst_epub, item.cover_image_path, covers_dir)
+			extracted, found_img, ex_err := extract_epub_image_to_covers_dir(dst_epub, item.cover_image_path, covers_dir, arena_alloc)
 			if ex_err != nil {
 				_ = os.remove(dst_epub)
-				delete(dst_epub)
 				return {}, ex_err
 			}
 			if !found_img {
 				_ = os.remove(dst_epub)
-				delete(dst_epub)
 				return {error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
 			}
 			dst_cover = extracted
 		} else if item.cover_mode == "custom" && len(item.cover_file) > 0 {
-			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir)
+			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir, arena_alloc)
 			if cov_err != nil {
 				_ = os.remove(dst_epub)
-				delete(dst_epub)
 				return {}, cov_err
 			}
 			dst_cover = cc
@@ -1182,18 +1187,16 @@ publish_upload_session :: proc(
 			if len(vol_author) == 0 {
 				vol_author = sv.author
 			}
-			gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author)
+			gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author, arena_alloc)
 			if gen_err != nil {
 				_ = os.remove(dst_epub)
-				delete(dst_epub)
 				return {}, gen_err
 			}
 			dst_cover = gen_path
 		} else {
-			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir)
+			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir, arena_alloc)
 			if cov_err != nil {
 				_ = os.remove(dst_epub)
-				delete(dst_epub)
 				return {}, cov_err
 			}
 			dst_cover = cc
@@ -1201,7 +1204,7 @@ publish_upload_session :: proc(
 
 		append(&moved_vols, Moved_Vol{
 			staged_id  = sv.id,
-			name       = strings.clone(vol_title),
+			name       = strings.clone(vol_title, arena_alloc),
 			author     = sv.author,
 			epub_path  = dst_epub,
 			cover_path = dst_cover,
@@ -1221,7 +1224,7 @@ publish_upload_session :: proc(
 	final_cover_author := ""
 
 	if input.cover_mode == "custom" && len(sess.custom_cover_file) > 0 {
-		cc, cc_err := move_staged_cover_to_covers_dir(sess_dir, sess.custom_cover_file, covers_dir)
+		cc, cc_err := move_staged_cover_to_covers_dir(sess_dir, sess.custom_cover_file, covers_dir, arena_alloc)
 		if cc_err != nil {
 			return {}, cc_err
 		}
@@ -1241,7 +1244,7 @@ publish_upload_session :: proc(
 		if len(target_epub) == 0 {
 			return {error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
 		}
-		extracted, found_img, ex_err := extract_epub_image_to_covers_dir(target_epub, input.cover_image_path, covers_dir)
+		extracted, found_img, ex_err := extract_epub_image_to_covers_dir(target_epub, input.cover_image_path, covers_dir, arena_alloc)
 		if ex_err != nil {
 			return {}, ex_err
 		}
@@ -1253,7 +1256,7 @@ publish_upload_session :: proc(
 	} else if input.cover_mode == "title_author" {
 		cov_author := strings.trim_space(input.cover_author)
 		render_author := cov_author if len(cov_author) > 0 else resolved_series_author
-		gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, series_name, render_author)
+		gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, series_name, render_author, arena_alloc)
 		if gen_err != nil {
 			return {}, gen_err
 		}
@@ -1334,20 +1337,20 @@ publish_upload_session :: proc(
 	return {series_id = series_id}, nil
 }
 
-ensure_series_directory :: proc(db: ^sqlite3.Sqlite3, library_dir: string, s: ^Series) -> (dir_name: string, err: Upload_Error) {
+ensure_series_directory :: proc(db: ^sqlite3.Sqlite3, library_dir: string, s: ^Series, allocator := context.allocator) -> (dir_name: string, err: Upload_Error) {
 	clean_lib := strings.trim_right(library_dir, "/\\")
 
 	if len(s.dir_name) > 0 {
 		series_dir := fmt.tprintf("%s/%s", clean_lib, s.dir_name)
 		if info, stat_err := os.stat(series_dir, context.temp_allocator); stat_err == nil && info.type == .Directory {
-			return strings.clone(s.dir_name), nil
+			return strings.clone(s.dir_name, allocator), nil
 		}
 	}
 
-	new_dir_name := unique_dir_name(clean_lib, s.name)
+	new_dir_name := unique_dir_name(clean_lib, s.name, allocator)
 	series_dir := fmt.tprintf("%s/%s", clean_lib, new_dir_name)
 	if mk_err := ensure_dir_all(series_dir); mk_err != nil {
-		delete(new_dir_name)
+		delete(new_dir_name, allocator)
 		return "", mk_err
 	}
 
@@ -1361,17 +1364,17 @@ ensure_series_directory :: proc(db: ^sqlite3.Sqlite3, library_dir: string, s: ^S
 		fname := unique_epub_filename(series_dir, os.base(v.epub_path), context.temp_allocator)
 		new_path := fmt.tprintf("%s/%s", series_dir, fname)
 		if mv_err := move_file_fast(v.epub_path, new_path); mv_err != nil {
-			delete(new_dir_name)
+			delete(new_dir_name, allocator)
 			return "", mv_err
 		}
 		if u_err := sqlite3.exec(db, "UPDATE volumes SET epub_path = ?1 WHERE id = ?2;", new_path, v.id); u_err != nil {
-			delete(new_dir_name)
+			delete(new_dir_name, allocator)
 			return "", Scan_Error(u_err)
 		}
 	}
 
 	if u_err := sqlite3.exec(db, "UPDATE series SET dir_name = ?1 WHERE id = ?2;", new_dir_name, s.id); u_err != nil {
-		delete(new_dir_name)
+		delete(new_dir_name, allocator)
 		return "", Scan_Error(u_err)
 	}
 	return new_dir_name, nil
@@ -1391,14 +1394,18 @@ save_series_edits :: proc(
 	input: Edit_Series_Input,
 	allocator := context.allocator,
 ) -> (res: Edit_Result, err: Upload_Error) {
-	s, found, g_err := get_series(db, series_id)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
+
+	s, found, g_err := get_series(db, series_id, arena_alloc)
 	if g_err != nil {
 		return {}, g_err
 	}
 	if !found {
 		return {found = false}, nil
 	}
-	defer destroy_series(s)
 
 	series_name := strings.trim_space(input.series_name)
 	if len(series_name) == 0 {
@@ -1420,19 +1427,14 @@ save_series_edits :: proc(
 	sess: Upload_Session
 	sess_loaded := false
 	if has_upload {
-		loaded, s_found, l_err := load_upload_session(staging_root, input.upload_id)
+		loaded, s_found, l_err := load_upload_session(staging_root, input.upload_id, arena_alloc)
 		if l_err != nil {
 			return {found = true}, l_err
 		}
 		if s_found && loaded.series_id == series_id {
 			sess = loaded
 			sess_loaded = true
-		} else if s_found {
-			destroy_upload_session(&loaded)
 		}
-	}
-	defer if sess_loaded {
-		destroy_upload_session(&sess)
 	}
 
 	existing_map := make(map[i64]Volume, context.temp_allocator)
@@ -1470,9 +1472,8 @@ save_series_edits :: proc(
 
 	clean_lib := strings.trim_right(library_dir, "/\\")
 	dir_name := ""
-	defer delete(dir_name)
 	if has_new_staged {
-		dn, dn_err := ensure_series_directory(db, clean_lib, &s)
+		dn, dn_err := ensure_series_directory(db, clean_lib, &s, arena_alloc)
 		if dn_err != nil {
 			return {found = true}, dn_err
 		}
@@ -1486,9 +1487,8 @@ save_series_edits :: proc(
 	}
 
 	sess_dir := ""
-	defer delete(sess_dir)
 	if sess_loaded {
-		sess_dir = upload_session_dir(staging_root, sess.id)
+		sess_dir = upload_session_dir(staging_root, sess.id, arena_alloc)
 	}
 
 	Moved_New :: struct {
@@ -1506,26 +1506,9 @@ save_series_edits :: proc(
 		old_cover: string,
 	}
 
-	moved_new := make([dynamic]Moved_New, context.allocator)
-	defer {
-		for mn in moved_new {
-			delete(mn.name)
-			delete(mn.epub_path)
-			delete(mn.cover_path)
-		}
-		delete(moved_new)
-	}
-
-	existing_cover_changes := make([dynamic]Existing_Cover_Change, context.allocator)
-	defer {
-		for ec in existing_cover_changes {
-			delete(ec.new_cover)
-		}
-		delete(existing_cover_changes)
-	}
-
+	moved_new := make([dynamic]Moved_New, arena_alloc)
+	existing_cover_changes := make([dynamic]Existing_Cover_Change, arena_alloc)
 	new_custom_cover := ""
-	defer delete(new_custom_cover)
 
 	rollback_new := true
 	defer if rollback_new {
@@ -1558,7 +1541,7 @@ save_series_edits :: proc(
 		}
 		new_cov := ""
 		if item.cover_mode == "epub_image" && len(item.cover_image_path) > 0 {
-			extracted, found_img, ex_err := extract_epub_image_to_covers_dir(ev.epub_path, item.cover_image_path, covers_dir)
+			extracted, found_img, ex_err := extract_epub_image_to_covers_dir(ev.epub_path, item.cover_image_path, covers_dir, arena_alloc)
 			if ex_err != nil {
 				return {found = true}, ex_err
 			}
@@ -1567,7 +1550,7 @@ save_series_edits :: proc(
 			}
 			new_cov = extracted
 		} else if item.cover_mode == "custom" && sess_loaded && len(item.cover_file) > 0 {
-			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir)
+			cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir, arena_alloc)
 			if cov_err != nil {
 				return {found = true}, cov_err
 			}
@@ -1577,7 +1560,7 @@ save_series_edits :: proc(
 			if len(vol_author) == 0 {
 				vol_author = ev.author
 			}
-			gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author)
+			gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author, arena_alloc)
 			if gen_err != nil {
 				return {found = true}, gen_err
 			}
@@ -1601,9 +1584,8 @@ save_series_edits :: proc(
 			sv := staged_map[item.staged_id]
 			src_epub := fmt.tprintf("%s/files/%s.epub", sess_dir, sv.id)
 			final_fname := unique_epub_filename(series_dir, sv.filename, context.temp_allocator)
-			dst_epub := fmt.aprintf("%s/%s", series_dir, final_fname)
+			dst_epub := fmt.aprintf("%s/%s", series_dir, final_fname, allocator = arena_alloc)
 			if mv_err := move_file_fast(src_epub, dst_epub); mv_err != nil {
-				delete(dst_epub)
 				return {found = true}, mv_err
 			}
 			vol_title := strings.trim_space(item.display_name)
@@ -1612,23 +1594,20 @@ save_series_edits :: proc(
 			}
 			dst_cover := ""
 			if item.cover_mode == "epub_image" && len(item.cover_image_path) > 0 {
-				extracted, found_img, ex_err := extract_epub_image_to_covers_dir(dst_epub, item.cover_image_path, covers_dir)
+				extracted, found_img, ex_err := extract_epub_image_to_covers_dir(dst_epub, item.cover_image_path, covers_dir, arena_alloc)
 				if ex_err != nil {
 					_ = os.remove(dst_epub)
-					delete(dst_epub)
 					return {found = true}, ex_err
 				}
 				if !found_img {
 					_ = os.remove(dst_epub)
-					delete(dst_epub)
 					return {found = true, error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
 				}
 				dst_cover = extracted
 			} else if item.cover_mode == "custom" && len(item.cover_file) > 0 {
-				cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir)
+				cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, item.cover_file, covers_dir, arena_alloc)
 				if cov_err != nil {
 					_ = os.remove(dst_epub)
-					delete(dst_epub)
 					return {found = true}, cov_err
 				}
 				dst_cover = cc
@@ -1637,25 +1616,23 @@ save_series_edits :: proc(
 				if len(vol_author) == 0 {
 					vol_author = sv.author
 				}
-				gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author)
+				gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, vol_title, vol_author, arena_alloc)
 				if gen_err != nil {
 					_ = os.remove(dst_epub)
-					delete(dst_epub)
 					return {found = true}, gen_err
 				}
 				dst_cover = gen_path
 			} else {
-				cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir)
+				cc, cov_err := move_staged_cover_to_covers_dir(sess_dir, sv.cover_file, covers_dir, arena_alloc)
 				if cov_err != nil {
 					_ = os.remove(dst_epub)
-					delete(dst_epub)
 					return {found = true}, cov_err
 				}
 				dst_cover = cc
 			}
 			append(&moved_new, Moved_New{
 				staged_id  = sv.id,
-				name       = strings.clone(vol_title),
+				name       = strings.clone(vol_title, arena_alloc),
 				author     = sv.author,
 				epub_path  = dst_epub,
 				cover_path = dst_cover,
@@ -1680,7 +1657,7 @@ save_series_edits :: proc(
 	}
 
 	if input.cover_mode == "custom" && sess_loaded && len(sess.custom_cover_file) > 0 {
-		cc, cc_err := move_staged_cover_to_covers_dir(sess_dir, sess.custom_cover_file, covers_dir)
+		cc, cc_err := move_staged_cover_to_covers_dir(sess_dir, sess.custom_cover_file, covers_dir, arena_alloc)
 		if cc_err != nil {
 			return {found = true}, cc_err
 		}
@@ -1721,7 +1698,7 @@ save_series_edits :: proc(
 		if len(target_epub) == 0 {
 			return {found = true, error_msg = strings.clone("Selected EPUB cover image was not found.", allocator)}, nil
 		}
-		extracted, found_img, ex_err := extract_epub_image_to_covers_dir(target_epub, input.cover_image_path, covers_dir)
+		extracted, found_img, ex_err := extract_epub_image_to_covers_dir(target_epub, input.cover_image_path, covers_dir, arena_alloc)
 		if ex_err != nil {
 			return {found = true}, ex_err
 		}
@@ -1732,7 +1709,7 @@ save_series_edits :: proc(
 	} else if input.cover_mode == "title_author" {
 		cov_author := strings.trim_space(input.cover_author)
 		render_author := cov_author if len(cov_author) > 0 else resolved_series_author
-		gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, series_name, render_author)
+		gen_path, gen_err := write_title_author_cover_to_dir(covers_dir, series_name, render_author, arena_alloc)
 		if gen_err != nil {
 			return {found = true}, gen_err
 		}
@@ -1907,14 +1884,18 @@ save_series_edits :: proc(
 }
 
 delete_series_and_files :: proc(db: ^sqlite3.Sqlite3, library_dir: string, series_id: i64) -> (found: bool, err: Scan_Error) {
-	s, s_found, g_err := get_series(db, series_id)
+	arena: mem.Dynamic_Arena
+	mem.dynamic_arena_init(&arena)
+	defer mem.dynamic_arena_destroy(&arena)
+	arena_alloc := mem.dynamic_arena_allocator(&arena)
+
+	s, s_found, g_err := get_series(db, series_id, arena_alloc)
 	if g_err != nil {
 		return false, g_err
 	}
 	if !s_found {
 		return false, nil
 	}
-	defer destroy_series(s)
 
 	if del_err := sqlite3.exec(db, "DELETE FROM series WHERE id = ?1;", series_id); del_err != nil {
 		return true, del_err
@@ -1935,7 +1916,7 @@ delete_series_and_files :: proc(db: ^sqlite3.Sqlite3, library_dir: string, serie
 	if len(s.dir_name) > 0 {
 		clean_lib := strings.trim_right(library_dir, "/\\")
 		series_dir := fmt.tprintf("%s/%s", clean_lib, s.dir_name)
-		if entries, r_err := os.read_all_directory_by_path(series_dir, context.allocator); r_err == nil {
+		if entries, r_err := os.read_all_directory_by_path(series_dir, arena_alloc); r_err == nil {
 			has_epubs := false
 			for fi in entries {
 				if fi.type == .Regular && is_epub_file(fi.name) {
@@ -1943,7 +1924,6 @@ delete_series_and_files :: proc(db: ^sqlite3.Sqlite3, library_dir: string, serie
 					break
 				}
 			}
-			os.file_info_slice_delete(entries, context.allocator)
 			if !has_epubs {
 				_ = os.remove_all(series_dir)
 			}

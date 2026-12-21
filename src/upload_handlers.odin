@@ -447,7 +447,7 @@ stream_upload_on_body :: proc(ctx: ^http.Ctx, chunk: []byte, is_partial: bool) {
 	}
 
 	sync.mutex_lock(&app.upload_mutex)
-	sess, found, merge_err := merge_staged_volumes_into_session(app.staging_dir, state.upload_id, added_vols[:], suggested_name)
+	sess, found, merge_err := merge_staged_volumes_into_session(app.staging_dir, state.upload_id, added_vols[:], suggested_name, context.temp_allocator)
 	sync.mutex_unlock(&app.upload_mutex)
 
 	if merge_err != nil || !found {
@@ -458,7 +458,6 @@ stream_upload_on_body :: proc(ctx: ^http.Ctx, chunk: []byte, is_partial: bool) {
 		}{ok = false, error = "Failed to save uploaded volumes."})
 		return
 	}
-	defer destroy_upload_session(&sess)
 
 	resp_vols := make([]Staged_Volume_Resp, len(added_vols), context.temp_allocator)
 	for v, i in added_vols {
